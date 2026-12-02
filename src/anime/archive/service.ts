@@ -77,6 +77,8 @@ export interface AnimeArchiveConfirmationInput {
   /** Re-evaluated true-admin state at callback/text-confirmation time. */
   isAdmin: boolean;
   quotaBypass?: boolean | undefined;
+  /** Defer worker kick so the caller can deliver its Telegram confirmation before progress/failure messages fire. */
+  deferKick?: boolean | undefined;
   signal?: AbortSignal | undefined;
 }
 
@@ -171,6 +173,8 @@ export interface AnimeArchiveQueued {
   created: boolean;
   /** Series snapshot inserted/resumed/newly extended; false means a true no-op replay. */
   changed?: boolean | undefined;
+  /** Number of episodes in this queued job already archived on Telegram and reusable via file_id. */
+  reusableCount?: number | undefined;
   /** Present for callback/text confirmations so callers can retire the exact Telegram prompt. */
   offer?: AnimeArchiveOfferDoc | undefined;
 }
@@ -181,6 +185,8 @@ export interface AnimeArchiveConfirmationRequired {
   keyboard: KeyboardResponse;
   series: AnimeArchiveSeries;
   episode?: AnimeArchiveEpisode | undefined;
+  /** Number of episodes already archived on Telegram and reusable without download/quota cost. */
+  reusableCount?: number | undefined;
 }
 
 export interface AnimeArchiveSearchResults {
@@ -345,6 +351,11 @@ export class AnimeArchiveService {
     );
   }
 
+  /** Trigger background archive drain after deferred confirmation replies finish sending. */
+  kickWorker(): void {
+    this.kick();
+  }
+
   /** Make a pending nonce unusable when its Telegram prompt could not be sent or attached. */
   async invalidateOffer(offerId: string): Promise<AnimeArchiveOfferDoc | null> {
     return this.storage.animeArchive.offers.invalidatePending(offerId, this.now());
@@ -379,8 +390,15 @@ export class AnimeArchiveService {
     }
 
     if (pending.target.kind === 'episode') {
-      const quota = await this.precheckQuota(input.chatId, input.quotaBypass ?? false);
-      if (!quota.allowed) return rejected('quota_denied', { quota });
+      const reusable = await this.hasReusableEpisodeReceipt(
+        pending.source,
+        pending.target.series.id,
+        pending.target.episode.id,
+      );
+      if (!reusable) {
+        const quota = await this.precheckQuota(input.chatId, input.quotaBypass ?? false);
+        if (!quota.allowed) return rejected('quota_denied', { quota });
+      }
       const episode = await this.readEpisode(
         pending.source,
         pending.target.episode.canonicalUrl,
@@ -401,6 +419,7 @@ export class AnimeArchiveService {
         destinationFromOffer(accepted.offer),
         input.quotaBypass ?? false,
         accepted.offer,
+        input.deferKick,
       );
     }
 
@@ -426,6 +445,7 @@ export class AnimeArchiveService {
       destinationFromOffer(accepted.offer),
       input.quotaBypass ?? false,
       accepted.offer,
+      input.deferKick,
     );
   }
 
@@ -495,6 +515,7 @@ export class AnimeArchiveService {
       threadId: input.threadId,
       isAdmin: input.isAdmin,
       quotaBypass: input.quotaBypass,
+      deferKick: input.deferKick,
       signal: input.signal,
     });
   }
@@ -750,8 +771,7 @@ export class AnimeArchiveService {
         eligible.length > 1 &&
         eligible.every(
           (entry) =>
-            canonicalTitleKey(entry.series.title) ===
-            canonicalTitleKey(firstEligible.series.title),
+            canonicalTitleKey(entry.series.title) === canonicalTitleKey(firstEligible.series.title),
         );
       let selected =
         eligible.length === 1
@@ -769,11 +789,9 @@ export class AnimeArchiveService {
                 /\bita\b/i.test(entry.series.title) && !/\bsub\b/i.test(entry.series.title),
             ) ?? firstEligible;
         } else if (wantsSub) {
-          selected =
-            eligible.find((entry) => /\bsub\b/i.test(entry.series.title)) ?? firstEligible;
+          selected = eligible.find((entry) => /\bsub\b/i.test(entry.series.title)) ?? firstEligible;
         } else {
-          selected =
-            eligible.find((entry) => /\bsub\b/i.test(entry.series.title)) ?? firstEligible;
+          selected = eligible.find((entry) => /\bsub\b/i.test(entry.series.title)) ?? firstEligible;
         }
       }
       return selected
@@ -803,8 +821,7 @@ export class AnimeArchiveService {
       usable.length > 1 &&
       usable.every(
         (entry) =>
-          canonicalTitleKey(entry.series.title) ===
-          canonicalTitleKey(firstUsable.series.title),
+          canonicalTitleKey(entry.series.title) === canonicalTitleKey(firstUsable.series.title),
       );
     let selected =
       titleDecisive ||
@@ -818,15 +835,12 @@ export class AnimeArchiveService {
       if (wantsIta) {
         selected =
           usable.find(
-            (entry) =>
-              /\bita\b/i.test(entry.series.title) && !/\bsub\b/i.test(entry.series.title),
+            (entry) => /\bita\b/i.test(entry.series.title) && !/\bsub\b/i.test(entry.series.title),
           ) ?? firstUsable;
       } else if (wantsSub) {
-        selected =
-          usable.find((entry) => /\bsub\b/i.test(entry.series.title)) ?? firstUsable;
+        selected = usable.find((entry) => /\bsub\b/i.test(entry.series.title)) ?? firstUsable;
       } else {
-        selected =
-          usable.find((entry) => /\bsub\b/i.test(entry.series.title)) ?? firstUsable;
+        selected = usable.find((entry) => /\bsub\b/i.test(entry.series.title)) ?? firstUsable;
       }
     }
     return selected
@@ -1121,8 +1135,15 @@ export class AnimeArchiveService {
     ) {
       return rejected('source_unavailable');
     }
-    const quota = await this.precheckQuota(input.chatId, input.quotaBypass ?? false);
-    if (!quota.allowed) return rejected('quota_denied', { quota });
+    const reusable = await this.hasReusableEpisodeReceipt(
+      series.source,
+      series.sourceId,
+      episode.sourceId,
+    );
+    if (!reusable) {
+      const quota = await this.precheckQuota(input.chatId, input.quotaBypass ?? false);
+      if (!quota.allowed) return rejected('quota_denied', { quota });
+    }
     return this.createEpisodeOffer(series, episode, input);
   }
 
@@ -1130,8 +1151,17 @@ export class AnimeArchiveService {
     classification: AnimeUrlClassification,
     input: PrepareAnimeArchiveUrlInput,
   ): Promise<AnimeArchivePreparationResult> {
-    const quota = await this.precheckQuota(input.chatId, input.quotaBypass ?? false);
-    if (!quota.allowed) return rejected('quota_denied', { quota });
+    const reusable = classification.episodeId
+      ? await this.hasReusableEpisodeReceipt(
+          classification.source,
+          classification.seriesId,
+          classification.episodeId,
+        )
+      : false;
+    if (!reusable) {
+      const quota = await this.precheckQuota(input.chatId, input.quotaBypass ?? false);
+      if (!quota.allowed) return rejected('quota_denied', { quota });
+    }
     const episode = await this.readEpisode(
       classification.source,
       classification.canonicalUrl,
@@ -1173,11 +1203,17 @@ export class AnimeArchiveService {
       },
       this.now(),
     );
+    const reusableCount = await this.countReusableEpisodes(
+      series.source,
+      series.sourceId,
+      series.episodes.map((ep) => ep.sourceId),
+    );
     return {
       status: 'confirmation_required',
       offer,
       keyboard: animeArchiveConfirmationKeyboard(offer.id),
       series,
+      ...(reusableCount > 0 ? { reusableCount } : {}),
     };
   }
 
@@ -1204,12 +1240,16 @@ export class AnimeArchiveService {
       },
       this.now(),
     );
+    const reusableCount = await this.countReusableEpisodes(episode.source, episode.seriesId, [
+      episode.sourceId,
+    ]);
     return {
       status: 'confirmation_required',
       offer,
       keyboard: animeArchiveConfirmationKeyboard(offer.id),
       series,
       episode,
+      ...(reusableCount > 0 ? { reusableCount } : {}),
     };
   }
 
@@ -1218,6 +1258,7 @@ export class AnimeArchiveService {
     destination: AnimeArchiveRequestContext,
     quotaBypass: boolean,
     offer?: AnimeArchiveOfferDoc,
+    deferKick = false,
   ): Promise<AnimeArchiveQueued> {
     const created = await this.storage.animeArchive.jobs.create(
       {
@@ -1249,8 +1290,16 @@ export class AnimeArchiveService {
       },
       this.now(),
     );
-    this.kick();
-    return { status: 'queued', ...created, ...(offer ? { offer } : {}) };
+    const reusableCount = await this.countReusableEpisodes(episode.source, episode.seriesId, [
+      episode.sourceId,
+    ]);
+    if (!deferKick) this.kick();
+    return {
+      status: 'queued',
+      ...created,
+      ...(reusableCount > 0 ? { reusableCount } : {}),
+      ...(offer ? { offer } : {}),
+    };
   }
 
   private async enqueueSeries(
@@ -1259,6 +1308,7 @@ export class AnimeArchiveService {
     destination: AnimeArchiveRequestContext,
     quotaBypass: boolean,
     offer: AnimeArchiveOfferDoc,
+    deferKick = false,
   ): Promise<AnimeArchiveQueued> {
     const created = await this.storage.animeArchive.jobs.createOrMergeSeriesSnapshot(
       {
@@ -1286,8 +1336,18 @@ export class AnimeArchiveService {
       },
       this.now(),
     );
-    if (created.changed) this.kick();
-    return { status: 'queued', ...created, offer };
+    const reusableCount = await this.countReusableEpisodes(
+      series.source,
+      series.sourceId,
+      created.job.episodes.filter((ep) => ep.status !== 'done').map((ep) => ep.id),
+    );
+    if (created.changed && !deferKick) this.kick();
+    return {
+      status: 'queued',
+      ...created,
+      ...(reusableCount > 0 ? { reusableCount } : {}),
+      offer,
+    };
   }
 
   /**
@@ -1305,7 +1365,7 @@ export class AnimeArchiveService {
     const existing = await this.storage.animeArchive.jobs.getByOfferId(offer.id);
     if (existing) {
       // The process may have died after persistence but before the original kick.
-      this.kick();
+      if (!input.deferKick) this.kick();
       return { status: 'queued', created: false, job: existing, offer };
     }
 
@@ -1316,8 +1376,15 @@ export class AnimeArchiveService {
     }
 
     if (offer.target.kind === 'episode') {
-      const quota = await this.precheckQuota(input.chatId, input.quotaBypass ?? false);
-      if (!quota.allowed) return rejected('quota_denied', { quota });
+      const reusable = await this.hasReusableEpisodeReceipt(
+        offer.source,
+        offer.target.series.id,
+        offer.target.episode.id,
+      );
+      if (!reusable) {
+        const quota = await this.precheckQuota(input.chatId, input.quotaBypass ?? false);
+        if (!quota.allowed) return rejected('quota_denied', { quota });
+      }
       const episode = await this.readEpisode(
         offer.source,
         offer.target.episode.canonicalUrl,
@@ -1331,6 +1398,7 @@ export class AnimeArchiveService {
         destinationFromOffer(offer),
         input.quotaBypass ?? false,
         offer,
+        input.deferKick,
       );
     }
 
@@ -1347,6 +1415,7 @@ export class AnimeArchiveService {
       destinationFromOffer(offer),
       input.quotaBypass ?? false,
       offer,
+      input.deferKick,
     );
   }
 
@@ -1411,6 +1480,39 @@ export class AnimeArchiveService {
 
   private async precheckQuota(chatId: number, bypass: boolean): Promise<QuotaDecision> {
     return bypass ? { allowed: true } : this.quota.canReserveMedia(chatId, 1);
+  }
+
+  private async countReusableEpisodes(
+    source: AnimeArchiveSource,
+    seriesId: string,
+    episodeIds: readonly string[],
+  ): Promise<number> {
+    if (episodeIds.length === 0) return 0;
+    const findSeriesIds = this.storage.animeArchive.jobs.findReusableSeriesEpisodeIds;
+    if (findSeriesIds) {
+      const found = await findSeriesIds
+        .call(this.storage.animeArchive.jobs, { source, seriesId, episodeIds })
+        .catch(() => null);
+      if (found) return found.size;
+    }
+    const findEpisode = this.storage.animeArchive.jobs.findReusableEpisodeReceipts;
+    if (!findEpisode) return 0;
+    let count = 0;
+    for (const episodeId of new Set(episodeIds)) {
+      const hits = await findEpisode
+        .call(this.storage.animeArchive.jobs, { source, seriesId, episodeId, limit: 1 })
+        .catch(() => []);
+      if (hits.length > 0) count += 1;
+    }
+    return count;
+  }
+
+  private async hasReusableEpisodeReceipt(
+    source: AnimeArchiveSource,
+    seriesId: string,
+    episodeId: string,
+  ): Promise<boolean> {
+    return (await this.countReusableEpisodes(source, seriesId, [episodeId])) > 0;
   }
 
   private blockedReason(source: AnimeArchiveSource): 'disabled' | 'nsfw_disabled' | null {

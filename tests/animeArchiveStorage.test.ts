@@ -629,6 +629,69 @@ describe('anime archive durable jobs', () => {
       },
     });
     expect(indexes.some((index) => index.keys.leaseExpiresAt === 1)).toBe(true);
+    expect(indexes).toContainEqual({
+      keys: { source: 1, 'series.id': 1, 'episodes.id': 1, updatedAt: -1 },
+      options: {},
+    });
+  });
+
+  it('finds reusable Telegram file_id receipts across chats while ignoring multipart and failed rows', async () => {
+    const memory = new InMemoryJobsCollection();
+    const first = createCompletedSeriesJob();
+    first.episodes[0]!.receipt = {
+      chatId: -1001,
+      messageId: 10,
+      fileId: 'BAAC-ep1',
+      mediaKind: 'video',
+    };
+    first.episodes[1]!.receipt = {
+      chatId: -1001,
+      messageId: 11,
+      messageIds: [11, 12],
+      fileId: 'BAAC-multi',
+      fileIds: ['BAAC-multi-1', 'BAAC-multi-2'],
+      mediaKind: 'video',
+    };
+    memory.docs.push(first);
+    const repo = new AnimeArchiveJobsRepo(fakeDb('anime_archive_jobs', memory));
+
+    const receipts = await repo.findReusableEpisodeReceipts({
+      source: 'animeunity',
+      seriesId: target.series.id,
+      episodeId: 'ep-1',
+    });
+    expect(receipts).toEqual([first.episodes[0]!.receipt]);
+
+    const multipartReceipts = await repo.findReusableEpisodeReceipts({
+      source: 'animeunity',
+      seriesId: target.series.id,
+      episodeId: 'ep-2',
+    });
+    expect(multipartReceipts).toEqual([]);
+
+    const reusableIds = await repo.findReusableSeriesEpisodeIds({
+      source: 'animeunity',
+      seriesId: target.series.id,
+      episodeIds: ['ep-1', 'ep-2', 'ep-3'],
+    });
+    expect([...reusableIds]).toEqual(['ep-1']);
+
+    const numericSeriesJob = createCompletedSeriesJob();
+    numericSeriesJob.series.id = '6467';
+    numericSeriesJob.episodes[0]!.id = '94129';
+    numericSeriesJob.episodes[0]!.receipt = {
+      chatId: -1001,
+      messageId: 20,
+      fileId: 'BAAC-6467',
+      mediaKind: 'video',
+    };
+    memory.docs.push(numericSeriesJob);
+    const matchedBySlugId = await repo.findReusableSeriesEpisodeIds({
+      source: 'animeunity',
+      seriesId: '6467-super-cube',
+      episodeIds: ['94129'],
+    });
+    expect([...matchedBySlugId]).toEqual(['94129']);
   });
 });
 
@@ -718,6 +781,45 @@ class InMemoryJobsCollection {
             : doc.offerId === filter.offerId,
       ) ?? null
     );
+  }
+
+  find(filter: Record<string, any>) {
+    const matches = this.docs.filter((doc) => {
+      if (filter.source !== undefined && doc.source !== filter.source) return false;
+      const seriesFilter = filter['series.id'];
+      if (seriesFilter !== undefined) {
+        if (typeof seriesFilter === 'object' && Array.isArray(seriesFilter.$in)) {
+          if (!seriesFilter.$in.includes(doc.series.id)) return false;
+        } else if (doc.series.id !== seriesFilter) {
+          return false;
+        }
+      }
+      if (filter.episodes?.$elemMatch) {
+        const m = filter.episodes.$elemMatch;
+        const ok = doc.episodes.some(
+          (ep) => ep.id === m.id && ep.status === m.status && Boolean(ep.receipt?.fileId),
+        );
+        if (!ok) return false;
+      }
+      if (filter['episodes.status'] === 'done') {
+        const ok = doc.episodes.some((ep) => ep.status === 'done' && Boolean(ep.receipt?.fileId));
+        if (!ok) return false;
+      }
+      return true;
+    });
+    const cursor = {
+      sort() {
+        return cursor;
+      },
+      limit(n: number) {
+        return {
+          async toArray() {
+            return matches.slice(0, n).map((doc) => structuredClone(doc));
+          },
+        };
+      },
+    };
+    return cursor;
   }
 
   async findOneAndUpdate(filter: Record<string, any>, update: Record<string, any>) {

@@ -38,10 +38,10 @@ export const translations: TranslationMap = {
     spanish: 'Borra la memoria de conversación de este chat',
   },
   mode_description: {
-    italian: 'Scegli la modalità di GoonersBot',
-    english: 'Pick the mode GoonersBot runs in',
-    russian: 'Выбрать режим GoonersBot',
-    spanish: 'Elige el modo de GoonersBot',
+    italian: 'Scegli, ispeziona o modifica la modalità di GoonersBot',
+    english: 'Pick, inspect, or edit GoonersBot mode',
+    russian: 'Выбрать, посмотреть или изменить режим GoonersBot',
+    spanish: 'Elige, inspecciona o edita el modo de GoonersBot',
   },
   addmode_description: {
     italian: 'Aggiungi una modalità custom a questa chat',
@@ -54,6 +54,12 @@ export const translations: TranslationMap = {
     english: 'Delete a mode from this chat',
     russian: 'Удалить режим из этого чата',
     spanish: 'Elimina un modo de este chat',
+  },
+  modedesc_description: {
+    italian: 'Mostra chi, quando e cosa è configurato in un mode',
+    english: 'Show who configured a mode, when, and what it does',
+    russian: 'Показать, кто, когда и что настроил в режиме',
+    spanish: 'Muestra quién, cuándo y qué se configuró en un modo',
   },
   introduce_description: {
     italian: 'Dì a GoonersBot chi sei',
@@ -270,6 +276,18 @@ export const translations: TranslationMap = {
     english: 'Anime release status',
     russian: 'Статус выхода аниме',
     spanish: 'Estado de estreno',
+  },
+  paroliere_description: {
+    italian: 'Gioco del Paroliere con banco AI e classifica',
+    english: 'Paroliere word puzzle game with leaderboard',
+    russian: 'Словесная игра Парольере с таблицей лидеров',
+    spanish: 'Juego de palabras Paroliere con clasificación',
+  },
+  gif_description: {
+    italian: 'Cerca GIF o converte media in GIF',
+    english: 'Search GIFs or convert media to GIF',
+    russian: 'Поиск GIF или конвертация медиа в GIF',
+    spanish: 'Buscar GIFs o convertir medios a GIF',
   },
   follow_usage: {
     italian: 'Uso: <code>/follow &lt;titolo&gt;</code> — es. <code>/follow Chainsmoker Cat</code>',
@@ -656,6 +674,69 @@ export const translations: TranslationMap = {
     english: 'Usage: /addmode &lt;description&gt;',
     russian: 'Использование: /addmode &lt;описание&gt;',
     spanish: 'Uso: /addmode &lt;descripción&gt;',
+  },
+  mode_admin_only: {
+    italian: 'Solo gli admin possono modificare le modalità della chat.',
+    english: 'Only admins can edit chat modes.',
+    russian: 'Редактировать режимы чата могут только админы.',
+    spanish: 'Solo los admins pueden editar los modos del chat.',
+  },
+  mode_edit_usage: {
+    italian:
+      'Uso: /mode edit &lt;nome&gt; | &lt;nuove istruzioni&gt;\nPuoi usare anche : o a capo dopo il nome, e [nsfw] o [sfw] all’inizio delle istruzioni.',
+    english:
+      'Usage: /mode edit &lt;name&gt; | &lt;new instructions&gt;\nYou can also separate with : or a newline, and prepend [nsfw] or [sfw].',
+    russian:
+      'Использование: /mode edit &lt;имя&gt; | &lt;новые инструкции&gt;\nМожно также разделить : или переносом строки и добавить [nsfw] или [sfw].',
+    spanish:
+      'Uso: /mode edit &lt;nombre&gt; | &lt;nuevas instrucciones&gt;\nTambién puedes usar : o salto de línea tras el nombre, y [nsfw] o [sfw] al principio.',
+  },
+  mode_not_found: {
+    italian: 'Modalità «{mode_name}» non trovata. Usa /mode list per vedere quelle disponibili.',
+    english: 'Mode “{mode_name}” not found. Use /mode list to see available modes.',
+    russian: 'Режим «{mode_name}» не найден. Используй /mode list, чтобы увидеть доступные.',
+    spanish: 'Modo «{mode_name}» no encontrado. Usa /mode list para ver los disponibles.',
+  },
+  mode_builtin_readonly: {
+    italian:
+      'La modalità {mode_name} è built-in e non si può modificare. Creane una custom con /addmode.',
+    english:
+      '{mode_name} is a built-in mode and cannot be edited. Create a custom one with /addmode.',
+    russian: 'Режим {mode_name} встроенный и не редактируется. Создай свой через /addmode.',
+    spanish:
+      'El modo {mode_name} es integrado y no se puede editar. Crea uno personalizado con /addmode.',
+  },
+  mode_updated: {
+    italian: '✅ Modalità <b>{mode_name}</b> aggiornata{nsfw_badge}.\n\n{mode_description}',
+    english: '✅ Mode <b>{mode_name}</b> updated{nsfw_badge}.\n\n{mode_description}',
+    russian: '✅ Режим <b>{mode_name}</b> обновлён{nsfw_badge}.\n\n{mode_description}',
+    spanish: '✅ Modo <b>{mode_name}</b> actualizado{nsfw_badge}.\n\n{mode_description}',
+  },
+  mode_details: {
+    italian: '🎭 <b>{mode_name}</b>{badges}\n\n{mode_description}{edit_hint}',
+    english: '🎭 <b>{mode_name}</b>{badges}\n\n{mode_description}{edit_hint}',
+    russian: '🎭 <b>{mode_name}</b>{badges}\n\n{mode_description}{edit_hint}',
+    spanish: '🎭 <b>{mode_name}</b>{badges}\n\n{mode_description}{edit_hint}',
+  },
+  modes_list: {
+    italian:
+      '🎭 <b>Modalità della chat</b>\n\n{modes_list}\n\nUsa /mode info &lt;nome&gt; per le istruzioni complete.',
+    english:
+      '🎭 <b>Chat modes</b>\n\n{modes_list}\n\nUse /mode info &lt;name&gt; for full instructions.',
+    russian:
+      '🎭 <b>Режимы чата</b>\n\n{modes_list}\n\nИспользуй /mode info &lt;имя&gt; для полных инструкций.',
+    spanish:
+      '🎭 <b>Modos del chat</b>\n\n{modes_list}\n\nUsa /mode info &lt;nombre&gt; para ver las instrucciones completas.',
+  },
+  mode_desc_report: {
+    italian:
+      '📋 <b>Scheda modalità · {mode_name}</b>{badges}\n\n{audit_lines}\n\n<b>Cosa è configurato:</b>\n{mode_description}',
+    english:
+      '📋 <b>Mode record · {mode_name}</b>{badges}\n\n{audit_lines}\n\n<b>Configured instructions:</b>\n{mode_description}',
+    russian:
+      '📋 <b>Паспорт режима · {mode_name}</b>{badges}\n\n{audit_lines}\n\n<b>Что настроено:</b>\n{mode_description}',
+    spanish:
+      '📋 <b>Ficha del modo · {mode_name}</b>{badges}\n\n{audit_lines}\n\n<b>Qué está configurado:</b>\n{mode_description}',
   },
   introduction_added: {
     italian: 'Segnato, {user_handle}. Benvenuto nella lore.',

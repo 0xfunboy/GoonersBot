@@ -116,15 +116,15 @@ pnpm build && pnpm start
 
 ### Scripts
 
-| Script                              | Purpose                                    |
-| ----------------------------------- | ------------------------------------------ |
-| `pnpm dev`                          | run with hot reload (tsx)                  |
-| `pnpm build`                        | compile TypeScript to `dist/`              |
-| `pnpm start`                        | run the compiled bot (`node dist/main.js`) |
-| `pnpm typecheck`                    | strict type check, no emit                 |
-| `pnpm lint` / `pnpm lint:fix`       | eslint                                     |
-| `pnpm format` / `pnpm format:check` | prettier                                   |
-| `pnpm test` / `pnpm test:watch`     | vitest                                     |
+| Script                              | Purpose                                                   |
+| ----------------------------------- | --------------------------------------------------------- |
+| `pnpm dev`                          | run with hot reload (tsx)                                 |
+| `pnpm build`                        | compile TypeScript to `dist/`                             |
+| `pnpm start`                        | run the compiled bot (`node dist/main.js`)                |
+| `pnpm typecheck`                    | strict type check, no emit                                |
+| `pnpm lint` / `pnpm lint:fix`       | eslint                                                    |
+| `pnpm format` / `pnpm format:check` | prettier                                                  |
+| `pnpm test` / `pnpm test:watch`     | vitest                                                    |
 | `pnpm telegram-api:setup`           | build/install the pinned Telegram Local Bot API submodule |
 
 ---
@@ -278,7 +278,7 @@ illegal, no doxxing. NSFW is opt-in per chat and meant for private, consenting a
 
 ## Commands
 
-GoonersBot currently registers **56 static slash commands**, plus any dynamic commands installed by
+GoonersBot currently registers **59 static slash commands**, plus any dynamic commands installed by
 Capability Forge. The complete reference is generated from the same command registry and detailed
 help catalog used by the runtime, so syntax, aliases and access requirements are not maintained in a
 second handwritten table.
@@ -723,7 +723,7 @@ nothing, so it adds no prompt weight and never makes the character monothematic.
 
 ## Ambient recall
 
-What the bot *happens to know* about whatever is being discussed, without anyone asking.
+What the bot _happens to know_ about whatever is being discussed, without anyone asking.
 
 Every other knowledge surface in the bot is **pulled**: Cortex classifies an intent, then a tool
 runs. Ambient recall is **pushed** - it runs on every turn, works out which topic domains the
@@ -733,14 +733,14 @@ that the episode dropped on Wednesday.
 
 ### Domains and the volatility axis
 
-The useful question is not *what subject* but *how fast the answer changes*, which is the split
+The useful question is not _what subject_ but _how fast the answer changes_, which is the split
 the bot already makes between `web_search` and `knowledge_rag`:
 
-| Volatility | Domains | Source | Cache |
-| --- | --- | --- | --- |
-| `live` | `anime`, `current_events` | AniList catalog, RSS news | already-persisted data |
-| `slow` | `film_tv`, `technology`, `gaming`, `music` | curated knowledge, Wikipedia | long |
-| `stable` | `science`, `psychology`, `philosophy`, `history` | Wikipedia | a month |
+| Volatility | Domains                                          | Source                       | Cache                  |
+| ---------- | ------------------------------------------------ | ---------------------------- | ---------------------- |
+| `live`     | `anime`, `current_events`                        | AniList catalog, RSS news    | already-persisted data |
+| `slow`     | `film_tv`, `technology`, `gaming`, `music`       | curated knowledge, Wikipedia | long                   |
+| `stable`   | `science`, `psychology`, `philosophy`, `history` | Wikipedia                    | a month                |
 
 A recency marker ("l'ultimo", "esce oggi", "appena uscito") promotes a `slow` domain to `live`, so
 `che film mi consigli` and `che film esce questa settimana` route differently. It can never
@@ -756,7 +756,7 @@ too expensive to always run - which is what makes it ambient.
 Two properties matter more than accuracy:
 
 - **Silence is the common case.** `ahahah muoio` classifies to nothing and costs one regex pass.
-- **Cross-domain stays cross-domain.** `può un'IA avere coscienza?` is technology *and* philosophy;
+- **Cross-domain stays cross-domain.** `può un'IA avere coscienza?` is technology _and_ philosophy;
   both are kept rather than collapsed into a guess.
 
 Subjects to look up are extracted deterministically too, from three orthogonal signals: quotation
@@ -765,11 +765,11 @@ Subjects to look up are extracted deterministically too, from three orthogonal s
 
 ### Providers
 
-| Provider | Domains | Key required |
-| --- | --- | --- |
-| AniList catalog | `anime` | no |
-| Wikipedia REST | `philosophy`, `psychology`, `science`, `history`, `film_tv` | no |
-| RSS news | `current_events` | no |
+| Provider        | Domains                                                     | Key required |
+| --------------- | ----------------------------------------------------------- | ------------ |
+| AniList catalog | `anime`                                                     | no           |
+| Wikipedia REST  | `philosophy`, `psychology`, `science`, `history`, `film_tv` | no           |
+| RSS news        | `current_events`                                            | no           |
 
 Providers never own a data source - they re-expose the ones the bot already has.
 
@@ -796,8 +796,8 @@ mentions it.
 The README promises the knowledge base "never makes the character monothematic", and ambient
 recall is the feature most likely to break that promise. Three guards:
 
-- facts land in the same prompt slot as curated knowledge, whose framing already says *use only if
-  it fits naturally, never force the topic, never info-dump*;
+- facts land in the same prompt slot as curated knowledge, whose framing already says _use only if
+  it fits naturally, never force the topic, never info-dump_;
 - `AMBIENT_MAX_FACTS` caps how much can enter one reply;
 - a message with no domain evidence contributes nothing at all.
 
@@ -832,18 +832,18 @@ implementing `AmbientProvider` in `src/ambient/providers/`. Neither touches the 
 Recall is not a separate feature bolted on the side: once the bot knows what is being discussed,
 several existing surfaces stop guessing.
 
-| Surface | Before | With ambient recall |
-| --- | --- | --- |
-| Reply prompt | curated culture only | plus verified facts about the live subject |
-| Unprompted image | generic waifu search | art of the series the group is actually discussing |
-| Passive engagement | fixed confidence bar | bar lowered when the bot genuinely has something to add |
-| Autonomous post | generic taste + recent chatter | biased by the chat's durable interests |
-| Referents | "quando esce il prossimo?" resolved nothing | subject tracked as a conversation entity |
+| Surface            | Before                                      | With ambient recall                                     |
+| ------------------ | ------------------------------------------- | ------------------------------------------------------- |
+| Reply prompt       | curated culture only                        | plus verified facts about the live subject              |
+| Unprompted image   | generic waifu search                        | art of the series the group is actually discussing      |
+| Passive engagement | fixed confidence bar                        | bar lowered when the bot genuinely has something to add |
+| Autonomous post    | generic taste + recent chatter              | biased by the chat's durable interests                  |
+| Referents          | "quando esce il prossimo?" resolved nothing | subject tracked as a conversation entity                |
 
 **Group taste** (`topic_affinity`) is a plain counter, not a mined memory: "questo gruppo parla di
 Frieren" is an observation the bot can make without a model call, and counting it is cheaper and
 more honest than asking an LLM to summarise a group's personality. Distinct handles are tracked
-too, so a subject only becomes an "interest" when the *group* keeps returning to it rather than
+too, so a subject only becomes an "interest" when the _group_ keeps returning to it rather than
 one member monologuing. Only established interests reach the proactive surfaces.
 
 Observation is fire-and-forget: learning what the group likes is a side effect of a conversation
@@ -851,15 +851,15 @@ that already happened and never adds latency to answering it.
 
 ### Troubleshooting
 
-| Symptom | Likely cause |
-| --- | --- |
-| The bot never brings up known facts | `AMBIENT_RECALL_ENABLED=false`, or the message has no lexicon hit |
-| It chimes in more than it used to | that is `AMBIENT_AUTOENGAGE_BONUS`; set it to `0` to restore the old bar |
-| Unprompted images stay generic | the chat has no established interest yet (needs repeat mentions by more than one person) |
-| A topic is classified wrongly | inspect `matched` on the domain signal; it lists the lexicon entries that fired |
-| Wikipedia facts never appear | `AMBIENT_ALLOW_NETWORK=false`, or the per-chat cooldown has not elapsed since the last lookup |
-| The bot drags anime into everything | lower `AMBIENT_MAX_FACTS`, or trim the `anime` lexicon |
-| Adult facts leak | check the turn's NSFW policy; the gate is the chat's existing one |
+| Symptom                             | Likely cause                                                                                  |
+| ----------------------------------- | --------------------------------------------------------------------------------------------- |
+| The bot never brings up known facts | `AMBIENT_RECALL_ENABLED=false`, or the message has no lexicon hit                             |
+| It chimes in more than it used to   | that is `AMBIENT_AUTOENGAGE_BONUS`; set it to `0` to restore the old bar                      |
+| Unprompted images stay generic      | the chat has no established interest yet (needs repeat mentions by more than one person)      |
+| A topic is classified wrongly       | inspect `matched` on the domain signal; it lists the lexicon entries that fired               |
+| Wikipedia facts never appear        | `AMBIENT_ALLOW_NETWORK=false`, or the per-chat cooldown has not elapsed since the last lookup |
+| The bot drags anime into everything | lower `AMBIENT_MAX_FACTS`, or trim the `anime` lexicon                                        |
+| Adult facts leak                    | check the turn's NSFW policy; the gate is the chat's existing one                             |
 
 ---
 
@@ -892,11 +892,11 @@ catalog service, never from the model.
 
 ### Data sources
 
-| Source | Role | Key required |
-| --- | --- | --- |
-| [AniList](https://anilist.co) GraphQL | primary catalog: titles, aliases, status, episodes, airing schedule, streaming links | no |
-| [Jikan](https://jikan.moe) (MyAnimeList) | optional gap-filling: broadcast weekday, score, episode count | no |
-| SearXNG | last-resort title discovery, only when AniList cannot resolve the title | no (self-hosted) |
+| Source                                   | Role                                                                                 | Key required     |
+| ---------------------------------------- | ------------------------------------------------------------------------------------ | ---------------- |
+| [AniList](https://anilist.co) GraphQL    | primary catalog: titles, aliases, status, episodes, airing schedule, streaming links | no               |
+| [Jikan](https://jikan.moe) (MyAnimeList) | optional gap-filling: broadcast weekday, score, episode count                        | no               |
+| SearXNG                                  | last-resort title discovery, only when AniList cannot resolve the title              | no (self-hosted) |
 
 Enrichment is strictly secondary: if Jikan is down, the catalog, the answers and the follows all
 keep working.
@@ -923,7 +923,7 @@ instead of asserting a guess.
 `segui X` stores a per-chat subscription **seeded at the episode already aired**, so following
 mid-season never backfills episodes 1..N as "new". The scheduler polls followed series every
 `ANIME_FOLLOW_POLL_MINUTES` and, on a new episode, claims the notification with a conditional
-watermark update *before* sending. That claim is the deduplication: concurrent ticks and restarted
+watermark update _before_ sending. That claim is the deduplication: concurrent ticks and restarted
 schedulers cannot produce a second notification, and a failed send releases the claim so the next
 tick retries. Notifications are delivered to the same chat and forum topic the follow was created
 in.
@@ -964,14 +964,14 @@ follow redirects at all rather than replaying its body against an unvalidated or
 
 ### Troubleshooting
 
-| Symptom | Likely cause |
-| --- | --- |
-| "Il catalogo anime non e abilitato" | `ANIME_KNOWLEDGE_ENABLED=false` |
-| Every title comes back ambiguous | two catalog entries share a title; the shortlist is the correct answer |
-| A known title is not found | AniList rate limit hit (client-side cap is 45 req/min); retry shortly |
-| No release notifications | `ANIME_FOLLOWS_ENABLED=false`, or the series has no published next episode |
-| Notifications stopped after a restart | expected only if the episode was already announced; the watermark is persisted |
-| Weekday missing for an airing series | AniList published no `nextAiringEpisode`; enable `ANIME_ENRICHMENT_ENABLED` for the MAL broadcast day |
+| Symptom                               | Likely cause                                                                                          |
+| ------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| "Il catalogo anime non e abilitato"   | `ANIME_KNOWLEDGE_ENABLED=false`                                                                       |
+| Every title comes back ambiguous      | two catalog entries share a title; the shortlist is the correct answer                                |
+| A known title is not found            | AniList rate limit hit (client-side cap is 45 req/min); retry shortly                                 |
+| No release notifications              | `ANIME_FOLLOWS_ENABLED=false`, or the series has no published next episode                            |
+| Notifications stopped after a restart | expected only if the episode was already announced; the watermark is persisted                        |
+| Weekday missing for an airing series  | AniList published no `nextAiringEpisode`; enable `ANIME_ENRICHMENT_ENABLED` for the MAL broadcast day |
 
 ---
 
@@ -1094,7 +1094,7 @@ AGNES_VIDEO_MIN_INTERVAL_MS=60000   # upstream allows 1 video/minute
 Local bitmap generation is selectable via `IMAGE_BACKEND` (`comfyui` or `stablediffusion`):
 
 - **ComfyUI (`IMAGE_BACKEND=comfyui`, default)**: Drives a ComfyUI instance (running on a local or networked GPU host, e.g. `http://192.168.178.87:8188`) serving the **Qwen-Image-2.1** Diffusion Transformer (DiT) model with a Qwen3-VL 8B text encoder.
-  - *DiT negative prompt hygiene*: In Diffusion Transformer architectures, negative prompt tokens specifying youth or minors (e.g. `child`, `underage`, `loli`, `girl`, `teen`) cause token attention leakage and can paradoxically steer the latent diffusion towards youthful features. The ComfyUI generator automatically sanitizes and removes these tokens from negative prompts, while enforcing positive mature adult descriptors (`mature adult, 25-35+ years old, adult proportions, fully developed adult features`) directly in the positive prompt.
+  - _DiT negative prompt hygiene_: In Diffusion Transformer architectures, negative prompt tokens specifying youth or minors (e.g. `child`, `underage`, `loli`, `girl`, `teen`) cause token attention leakage and can paradoxically steer the latent diffusion towards youthful features. The ComfyUI generator automatically sanitizes and removes these tokens from negative prompts, while enforcing positive mature adult descriptors (`mature adult, 25-35+ years old, adult proportions, fully developed adult features`) directly in the positive prompt.
   - Generates fast, high-fidelity images adhering strictly to the structured scene plan.
 - **Stable Diffusion / Forge (`IMAGE_BACKEND=stablediffusion`)**: Connects to a self-hosted Forge/Automatic1111 API.
   - `/genera <prompt>` generates an original bitmap through Forge; `/image` and `/img` are aliases. All local workflows use Pony Diffusion XL: it stays loaded as the single checkpoint on the shared Forge host, avoiding the RAM-heavy swaps that destabilize it. Model selection still understands anime/manga/comic, general/photographic and explicit profiles, so an operator may configure separate checkpoints later without changing the scene compiler.
@@ -1178,16 +1178,16 @@ The tables below list the common vars; see `.env.example` for the full set with 
 
 ### Core
 
-| Variable             | Default                               | Description                                                           |
-| -------------------- | ------------------------------------- | --------------------------------------------------------------------- |
-| `TELEGRAM_BOT_TOKEN` | required                              | Token from @BotFather.                                                |
-| `BOT_USERNAME`       | `GoonersBot`                          | Hint only; the real username is resolved at boot.                     |
-| `ALLOWED_HANDLES`    | `*`                                   | Comma `@handles` allowed to use the bot. Empty or `*` means everyone. |
+| Variable             | Default                               | Description                                                                                  |
+| -------------------- | ------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `TELEGRAM_BOT_TOKEN` | required                              | Token from @BotFather.                                                                       |
+| `BOT_USERNAME`       | `GoonersBot`                          | Hint only; the real username is resolved at boot.                                            |
+| `ALLOWED_HANDLES`    | `*`                                   | Comma `@handles` allowed to use the bot. Empty or `*` means everyone.                        |
 | `ADMIN_HANDLES`      | none                                  | Bootstrap/root bot-admin `@handles`; runtime grants use `/admin` and immutable Telegram IDs. |
-| `MONGO_URI`          | `mongodb://127.0.0.1:27017/goonerbot` | Connection string.                                                    |
-| `MONGO_DB`           | `goonerbot`                           | Database name.                                                        |
-| `NODE_ENV`           | `development`                         | `production` gives JSON logs.                                         |
-| `LOG_LEVEL`          | `info`                                | pino level.                                                           |
+| `MONGO_URI`          | `mongodb://127.0.0.1:27017/goonerbot` | Connection string.                                                                           |
+| `MONGO_DB`           | `goonerbot`                           | Database name.                                                                               |
+| `NODE_ENV`           | `development`                         | `production` gives JSON logs.                                                                |
+| `LOG_LEVEL`          | `info`                                | pino level.                                                                                  |
 
 ### LLM and media
 
@@ -1228,43 +1228,43 @@ value at `3` for GemRouter.
 
 ### Voice, grounding, images, autopost
 
-| Variable                                                                                        | Default                      | Description                                                                   |
-| ----------------------------------------------------------------------------------------------- | ---------------------------- | ----------------------------------------------------------------------------- |
-| `TTS_ENABLED` / `TTS_BASE_URL` / `TTS_VOICE` / `TTS_FORMAT`                                     | off                          | Kokoro TTS. Server audio is finalized for Telegram when ffmpeg is available.  |
-| `TTS_TAIL_PADDING_MS`                                                                           | `600`                        | Silent tail appended after TTS so Telegram clients do not clip the last word. |
-| `STT_ENABLED` / `WHISPER_MODEL` / `FFMPEG_BIN`                                                  | off                          | Local whisper.cpp STT (vendor/ defaults).                                     |
-| `WEB_SEARCH_ENABLED` / `SEARXNG_URL`                                                            | off                          | Web grounding via SearXNG.                                                    |
-| `DOCUMENTS_ENABLED` / `DOCUMENT_MAX_CHARS_PER_FILE`                                             | on / `50000`                 | Read current/replied PDF, DOCX and text-like documents as inert content.      |
-| `CAPABILITY_FORGE_ENABLED` / `CAPABILITY_STORE_PATH`                                            | on / `data/capabilities`     | Persist safe read-only research recipes and setup proposals.                  |
-| `CAPABILITY_LOCAL_DEVELOPMENT_ENABLED` / `CAPABILITY_LOCAL_DEVELOPMENT_STORE_PATH`              | off / outside repository     | Build reviewed local code candidates in isolated detached worktrees.          |
-| `CAPABILITY_LOCAL_DEVELOPMENT_ADMIN_IDS`                                                        | none                         | Immutable Telegram user IDs allowed to run the DM-only code workflow.         |
-| `CAPABILITY_LOCAL_DEVELOPMENT_PLANNER_MODEL` / `CAPABILITY_LOCAL_DEVELOPMENT_CODER_MODEL`       | Gemini / Qwen                | Existing GemRouter routes used for file selection and structured code drafts. |
-| `CAPABILITY_LOCAL_DEVELOPMENT_REVIEW_MODEL`                                                     | Nemotron Super               | Configured GemRouter review pass before a candidate becomes applicable.       |
-| `IMAGE_LOOKUP_ENABLED`                                                                          | off                          | Reverse-image grounding (needs web search and vision).                        |
-| `IMAGE_SEND_ENABLED` / `IMAGE_SEND_PROBABILITY`                                                 | on / `0.15`                  | Attach a verified waifu image on anime topics.                                |
-| `IMAGE_QUERY_POOL`                                                                              | defaults                     | Comma-separated image query seeds.                                            |
-| `IMAGE_GENERATION_QA_ENABLED`                                                                   | on                           | Vision-check generated images against their structured scene plan.            |
-| `IMAGE_GENERATION_QA_MIN_SCORE` / `IMAGE_GENERATION_QA_MAX_RETRIES`                             | `0.72` / `1`                 | Acceptance threshold / bounded corrective generations (`0..2`).               |
-| `AGNES_BASE_URL` / `AGNES_API_KEY`                                                              | main LLM route/key           | Optional dedicated router endpoint and bearer token for Agnes media.          |
-| `AGNES_IMAGE_ENABLED` / `AGNES_IMAGE_MODEL`                                                     | on / `agnes-image-2.1-flash` | Enable the instruction-following image route; Pony remains available.         |
-| `AGNES_IMAGE_TIMEOUT_MS` / `AGNES_IMAGE_MAX_MB`                                                 | `120000` / `25`              | Remote render timeout and bounded returned-image size.                        |
-| `IMAGE_BACKEND`                                                                                 | `comfyui`                    | Local image backend: `comfyui` or `stablediffusion`.                         |
-| `COMFYUI_ENABLED` / `COMFYUI_API_URL`                                                           | on / `http://192.168.178.87:8188` | Enable ComfyUI service and specify API URL.                                  |
-| `COMFYUI_DIFFUSION_MODEL` / `COMFYUI_TEXT_ENCODER` / `COMFYUI_VAE`                              | Qwen-Image-2.1 / Qwen3-VL 8B | ComfyUI DiT model, text encoder, and VAE checkpoint filenames.               |
-| `COMFYUI_STEPS` / `COMFYUI_CFG` / `COMFYUI_SAMPLER` / `COMFYUI_SCHEDULER`                       | `25` / `1.0` / euler / simple| ComfyUI generation parameters and sampling schedule.                          |
-| `COMFYUI_TIMEOUT_MS`                                                                            | `300000`                     | Maximum execution time allowed for ComfyUI generation (5 minutes).           |
-| `SD_ENABLED` / `SD_API_URL`                                                                     | on / Forge URL               | Enable the self-hosted Forge/Automatic1111 generator.                         |
-| `SD_ANIME_MODEL` / `SD_REALISTIC_MODEL` / `SD_NSFW_MODEL`                                       | PonyXL                       | Keep all three set to the same PonyXL checkpoint to avoid Forge model swaps.  |
-| `SD_NEGATIVE_PROMPT` / `SD_STEPS`                                                               | tuned defaults               | Pony baseline negative and sampling floor.                                    |
-| `SD_WIDTH` / `SD_HEIGHT` / `SD_CFG_SCALE`                                                       | compatibility values         | Legacy/direct workflow values; planned requests use the tuned ratio presets.  |
-| `SD_TIMEOUT_MS` / `SD_QUEUE_TIMEOUT_MS` / `SD_QUEUE_POLL_MS`                                    | `300000` / `300000` / `2000` | Per-render timeout and wait policy when Forge is busy.                        |
-| `SD_CONTROLNET_ENABLED` / `SD_CONTROLNET_OPENPOSE_MODEL` / `SD_CONTROLNET_PROCESSOR_RESOLUTION` | on / `OpenPoseXL2` / `512`   | SearXNG pose-reference workflow for complex poses, tuned for the shared GPU.  |
-| `AUTOPOST_ENABLED` / `AUTOPOST_DEFAULT_ENABLED`                                                 | on / off                     | Scheduler switch / per-chat default (opt-in).                                 |
-| `AUTOPOST_INTERVAL_MINUTES` / `AUTOPOST_PROBABILITY`                                            | `10` / `0.05`                | Tick interval / chance per eligible chat.                                     |
-| `AUTOPOST_IMAGE_RATIO`                                                                          | `0.4`                        | Share of autoposts that are an image vs a news take.                          |
-| `GENERATED_IMAGE_AUTOPOST_ENABLED`                                                              | off                          | Separate generated-image scheduler; leave off until quality is approved.      |
-| `GENERATED_IMAGE_AUTOPOST_INTERVAL_MINUTES` / `GENERATED_IMAGE_AUTOPOST_PROBABILITY`            | `10` / `0.05`                | Separate generated-image scheduler cadence, when enabled.                     |
-| `RSS_FEEDS`                                                                                     | BBC, CNN, ANSA, Verge        | Comma-separated feed URLs.                                                    |
+| Variable                                                                                        | Default                           | Description                                                                   |
+| ----------------------------------------------------------------------------------------------- | --------------------------------- | ----------------------------------------------------------------------------- |
+| `TTS_ENABLED` / `TTS_BASE_URL` / `TTS_VOICE` / `TTS_FORMAT`                                     | off                               | Kokoro TTS. Server audio is finalized for Telegram when ffmpeg is available.  |
+| `TTS_TAIL_PADDING_MS`                                                                           | `600`                             | Silent tail appended after TTS so Telegram clients do not clip the last word. |
+| `STT_ENABLED` / `WHISPER_MODEL` / `FFMPEG_BIN`                                                  | off                               | Local whisper.cpp STT (vendor/ defaults).                                     |
+| `WEB_SEARCH_ENABLED` / `SEARXNG_URL`                                                            | off                               | Web grounding via SearXNG.                                                    |
+| `DOCUMENTS_ENABLED` / `DOCUMENT_MAX_CHARS_PER_FILE`                                             | on / `50000`                      | Read current/replied PDF, DOCX and text-like documents as inert content.      |
+| `CAPABILITY_FORGE_ENABLED` / `CAPABILITY_STORE_PATH`                                            | on / `data/capabilities`          | Persist safe read-only research recipes and setup proposals.                  |
+| `CAPABILITY_LOCAL_DEVELOPMENT_ENABLED` / `CAPABILITY_LOCAL_DEVELOPMENT_STORE_PATH`              | off / outside repository          | Build reviewed local code candidates in isolated detached worktrees.          |
+| `CAPABILITY_LOCAL_DEVELOPMENT_ADMIN_IDS`                                                        | none                              | Immutable Telegram user IDs allowed to run the DM-only code workflow.         |
+| `CAPABILITY_LOCAL_DEVELOPMENT_PLANNER_MODEL` / `CAPABILITY_LOCAL_DEVELOPMENT_CODER_MODEL`       | Gemini / Qwen                     | Existing GemRouter routes used for file selection and structured code drafts. |
+| `CAPABILITY_LOCAL_DEVELOPMENT_REVIEW_MODEL`                                                     | Nemotron Super                    | Configured GemRouter review pass before a candidate becomes applicable.       |
+| `IMAGE_LOOKUP_ENABLED`                                                                          | off                               | Reverse-image grounding (needs web search and vision).                        |
+| `IMAGE_SEND_ENABLED` / `IMAGE_SEND_PROBABILITY`                                                 | on / `0.15`                       | Attach a verified waifu image on anime topics.                                |
+| `IMAGE_QUERY_POOL`                                                                              | defaults                          | Comma-separated image query seeds.                                            |
+| `IMAGE_GENERATION_QA_ENABLED`                                                                   | on                                | Vision-check generated images against their structured scene plan.            |
+| `IMAGE_GENERATION_QA_MIN_SCORE` / `IMAGE_GENERATION_QA_MAX_RETRIES`                             | `0.72` / `1`                      | Acceptance threshold / bounded corrective generations (`0..2`).               |
+| `AGNES_BASE_URL` / `AGNES_API_KEY`                                                              | main LLM route/key                | Optional dedicated router endpoint and bearer token for Agnes media.          |
+| `AGNES_IMAGE_ENABLED` / `AGNES_IMAGE_MODEL`                                                     | on / `agnes-image-2.1-flash`      | Enable the instruction-following image route; Pony remains available.         |
+| `AGNES_IMAGE_TIMEOUT_MS` / `AGNES_IMAGE_MAX_MB`                                                 | `120000` / `25`                   | Remote render timeout and bounded returned-image size.                        |
+| `IMAGE_BACKEND`                                                                                 | `comfyui`                         | Local image backend: `comfyui` or `stablediffusion`.                          |
+| `COMFYUI_ENABLED` / `COMFYUI_API_URL`                                                           | on / `http://192.168.178.87:8188` | Enable ComfyUI service and specify API URL.                                   |
+| `COMFYUI_DIFFUSION_MODEL` / `COMFYUI_TEXT_ENCODER` / `COMFYUI_VAE`                              | Qwen-Image-2.1 / Qwen3-VL 8B      | ComfyUI DiT model, text encoder, and VAE checkpoint filenames.                |
+| `COMFYUI_STEPS` / `COMFYUI_CFG` / `COMFYUI_SAMPLER` / `COMFYUI_SCHEDULER`                       | `25` / `1.0` / euler / simple     | ComfyUI generation parameters and sampling schedule.                          |
+| `COMFYUI_TIMEOUT_MS`                                                                            | `300000`                          | Maximum execution time allowed for ComfyUI generation (5 minutes).            |
+| `SD_ENABLED` / `SD_API_URL`                                                                     | on / Forge URL                    | Enable the self-hosted Forge/Automatic1111 generator.                         |
+| `SD_ANIME_MODEL` / `SD_REALISTIC_MODEL` / `SD_NSFW_MODEL`                                       | PonyXL                            | Keep all three set to the same PonyXL checkpoint to avoid Forge model swaps.  |
+| `SD_NEGATIVE_PROMPT` / `SD_STEPS`                                                               | tuned defaults                    | Pony baseline negative and sampling floor.                                    |
+| `SD_WIDTH` / `SD_HEIGHT` / `SD_CFG_SCALE`                                                       | compatibility values              | Legacy/direct workflow values; planned requests use the tuned ratio presets.  |
+| `SD_TIMEOUT_MS` / `SD_QUEUE_TIMEOUT_MS` / `SD_QUEUE_POLL_MS`                                    | `300000` / `300000` / `2000`      | Per-render timeout and wait policy when Forge is busy.                        |
+| `SD_CONTROLNET_ENABLED` / `SD_CONTROLNET_OPENPOSE_MODEL` / `SD_CONTROLNET_PROCESSOR_RESOLUTION` | on / `OpenPoseXL2` / `512`        | SearXNG pose-reference workflow for complex poses, tuned for the shared GPU.  |
+| `AUTOPOST_ENABLED` / `AUTOPOST_DEFAULT_ENABLED`                                                 | on / off                          | Scheduler switch / per-chat default (opt-in).                                 |
+| `AUTOPOST_INTERVAL_MINUTES` / `AUTOPOST_PROBABILITY`                                            | `10` / `0.05`                     | Tick interval / chance per eligible chat.                                     |
+| `AUTOPOST_IMAGE_RATIO`                                                                          | `0.4`                             | Share of autoposts that are an image vs a news take.                          |
+| `GENERATED_IMAGE_AUTOPOST_ENABLED`                                                              | off                               | Separate generated-image scheduler; leave off until quality is approved.      |
+| `GENERATED_IMAGE_AUTOPOST_INTERVAL_MINUTES` / `GENERATED_IMAGE_AUTOPOST_PROBABILITY`            | `10` / `0.05`                     | Separate generated-image scheduler cadence, when enabled.                     |
+| `RSS_FEEDS`                                                                                     | BBC, CNN, ANSA, Verge             | Comma-separated feed URLs.                                                    |
 
 ### NSFW, heat, knowledge, brain
 
@@ -1305,17 +1305,17 @@ retain their cursor and are retried after cooldown instead of being replayed imm
 
 GoonersBot is built for an authorized, self-hosted deployment.
 
-| Area            | Posture                                                                                                                                                                                        |
-| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Secrets         | Only in `.env` (gitignored). No hardcoded tokens or keys in source. The LLM key is sent as a Bearer header and never logged.                                                                   |
-| Logging         | Structured (pino). The bot token, LLM key and Mongo URI are never logged.                                                                                                                      |
+| Area            | Posture                                                                                                                                                                                                                                                                         |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Secrets         | Only in `.env` (gitignored). No hardcoded tokens or keys in source. The LLM key is sent as a Bearer header and never logged.                                                                                                                                                    |
+| Logging         | Structured (pino). The bot token, LLM key and Mongo URI are never logged.                                                                                                                                                                                                       |
 | Auth            | Centralized permission service. Bootstrap admins come from `ADMIN_HANDLES`; runtime bot-admin grants are persisted by immutable Telegram ID. Control commands require group admin or bot admin; `/ban` and `/admin` require bot admin. Callback queries are permission-checked. |
-| Bans            | Gated on commands and in the message handler; timed bans auto-expire.                                                                                                                          |
-| NoSQL injection | Mongo queries use fixed field names with user input only as scalar values; no `$where` or `eval`; ids guarded by `ObjectId.isValid`.                                                           |
-| Rate limiting   | Per-user command cooldown, plan-aware per-group anti-flood, durable hourly/daily quotas, a serial three-RPM mining lane, globally serialized image jobs, usage limits and media download caps. |
-| Media and SSRF  | Inbound files come only from Telegram's file API. Outbound hosts are operator-configured, not user input. Fetched images are size-capped and vision-checked.                                   |
-| MongoDB         | Run it bound to `127.0.0.1` with `--auth` and a least-privilege app user (`scripts/mongo-local.sh` does this).                                                                                 |
-| Content safety  | NSFW is opt-in per chat with non-negotiable hard limits in the system prompt.                                                                                                                  |
+| Bans            | Gated on commands and in the message handler; timed bans auto-expire.                                                                                                                                                                                                           |
+| NoSQL injection | Mongo queries use fixed field names with user input only as scalar values; no `$where` or `eval`; ids guarded by `ObjectId.isValid`.                                                                                                                                            |
+| Rate limiting   | Per-user command cooldown, plan-aware per-group anti-flood, durable hourly/daily quotas, a serial three-RPM mining lane, globally serialized image jobs, usage limits and media download caps.                                                                                  |
+| Media and SSRF  | Inbound files come only from Telegram's file API. Outbound hosts are operator-configured, not user input. Fetched images are size-capped and vision-checked.                                                                                                                    |
+| MongoDB         | Run it bound to `127.0.0.1` with `--auth` and a least-privilege app user (`scripts/mongo-local.sh` does this).                                                                                                                                                                  |
+| Content safety  | NSFW is opt-in per chat with non-negotiable hard limits in the system prompt.                                                                                                                                                                                                   |
 
 Prompt-injection and jailbreak attempts in user messages are mitigated by system-prompt guardrails
 but not eliminated; treat model output as untrusted. Keep `ADMIN_HANDLES` tight and Mongo off the
@@ -1346,16 +1346,16 @@ pnpm tsx scripts/smoke-search.ts        # SearXNG query and grounding gating
 
 ## Troubleshooting
 
-| Symptom                               | Cause and fix                                                                                                                       |
-| ------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Symptom                               | Cause and fix                                                                                                                           |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | `/start` says you cannot do that here | You are neither a group admin nor a bot admin. Add the bootstrap handle to `ADMIN_HANDLES` or have a bot admin grant you with `/admin`. |
-| Bot ignores normal messages           | Privacy Mode is ON. Disable it in @BotFather (then re-add the bot) or make the bot a group admin.                                   |
-| Replies in the wrong language         | Existing chats keep their stored language; run `/language`. New chats use `DEFAULT_LANGUAGE`.                                       |
-| A capability is unavailable           | The relevant `LLM_*_MODEL` is not set (vision, image, transcription). Set it or ignore.                                             |
-| Web search or images do nothing       | SearXNG is not running or `SEARXNG_URL` is wrong. Start it with `scripts/searxng.sh start`.                                         |
-| Memory backfill looks slow            | Expected: production mining is serial and capped at three starts/minute. Inspect checkpoints; do not raise the interactive timeout. |
-| A mining window keeps retrying        | Its structured result or provider failed. The cursor is retained and retried after cooldown.                                        |
-| Bot will not start                    | Read the fail-fast error, usually a missing `TELEGRAM_BOT_TOKEN` or unreachable `MONGO_URI`.                                        |
+| Bot ignores normal messages           | Privacy Mode is ON. Disable it in @BotFather (then re-add the bot) or make the bot a group admin.                                       |
+| Replies in the wrong language         | Existing chats keep their stored language; run `/language`. New chats use `DEFAULT_LANGUAGE`.                                           |
+| A capability is unavailable           | The relevant `LLM_*_MODEL` is not set (vision, image, transcription). Set it or ignore.                                                 |
+| Web search or images do nothing       | SearXNG is not running or `SEARXNG_URL` is wrong. Start it with `scripts/searxng.sh start`.                                             |
+| Memory backfill looks slow            | Expected: production mining is serial and capped at three starts/minute. Inspect checkpoints; do not raise the interactive timeout.     |
+| A mining window keeps retrying        | Its structured result or provider failed. The cursor is retained and retried after cooldown.                                            |
+| Bot will not start                    | Read the fail-fast error, usually a missing `TELEGRAM_BOT_TOKEN` or unreachable `MONGO_URI`.                                            |
 
 ---
 

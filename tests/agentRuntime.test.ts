@@ -933,28 +933,30 @@ describe('AgentRuntime live provider bridge', () => {
   });
 
   it('executes a Cortex-selected StreamingCommunity movie rehost as a transport-owned action', async () => {
-    const jsonCompletion = vi
-      .fn()
-      .mockResolvedValueOnce({
-        goal: 'rehost movie from StreamingCommunity',
-        planConfidence: 0.98,
-        actions: [
-          {
-            id: 'action-1',
-            tool: 'anime_archive',
-            query: 'Spider-Man Brand New Day',
-            dependsOn: [],
-            reason: 'queue movie from StreamingCommunity',
-          },
-        ],
-      });
+    const jsonCompletion = vi.fn().mockResolvedValueOnce({
+      goal: 'rehost movie from StreamingCommunity',
+      planConfidence: 0.98,
+      actions: [
+        {
+          id: 'action-1',
+          tool: 'anime_archive',
+          query: 'Spider-Man Brand New Day',
+          dependsOn: [],
+          reason: 'queue movie from StreamingCommunity',
+        },
+      ],
+    });
     const queued: AnimeArchivePreparationResult = {
       status: 'queued',
       created: true,
       job: {
         id: 'job-sc-1',
         source: 'streamingcommunity',
-        series: { id: '12824', canonicalUrl: 'https://streamingcommunityz.shiksha/it/watch/12824', title: 'Spider-Man Brand New Day' },
+        series: {
+          id: '12824',
+          canonicalUrl: 'https://streamingcommunityz.shiksha/it/watch/12824',
+          title: 'Spider-Man Brand New Day',
+        },
         episodes: [
           {
             sourceId: '12824',

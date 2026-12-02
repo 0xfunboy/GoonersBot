@@ -41,6 +41,7 @@ import { cacheGeneratedImagePrompt } from '../../services/imagePromptCache.js';
 import { cacheCodeSnippet } from '../../services/codeSnippetCache.js';
 import { isRefusal } from '../../services/modelRouter.js';
 import { ImageProgressReporter } from '../imageProgress.js';
+import { classifyParoliereIntent } from '../../games/paroliere/cortex.js';
 
 const log = childLogger('message');
 
@@ -108,6 +109,25 @@ function durationLimitVars(result: LinkMediaResult): Record<string, string> | un
   };
 }
 
+function buildImagePlaygroundKeyboard(params: {
+  prompt?: string;
+  profile?: string;
+  aspectRatio?: '16:9' | '9:16' | '1:1';
+}): InlineKeyboard {
+  const promptId = cacheGeneratedImagePrompt({
+    prompt: params.prompt ?? 'creative image',
+    profile: params.profile,
+    aspectRatio: params.aspectRatio,
+  });
+  return new InlineKeyboard()
+    .text('🎨 Altro Stile', `sample_style|${promptId}`)
+    .text('🔁 Remix', `sample_remix|${promptId}`)
+    .row()
+    .text('📐 16:9', `sample_ratio|16:9|${promptId}`)
+    .text('📐 9:16', `sample_ratio|9:16|${promptId}`)
+    .text('📐 1:1', `sample_ratio|1:1|${promptId}`);
+}
+
 function explicitlyTargetsRepliedMedia(text: string): boolean {
   return /\b(?:trascrivi|trascrizione|cosa (?:dice|ha detto)|che (?:dice|ha detto)|audio|video|vocale|media)\b.{0,50}\b(?:a cui rispondo|citato|reply|sopra|quello|quella)\b|\b(?:a cui rispondo|messaggio citato|reply)\b.{0,50}\b(?:audio|video|vocale|media|trascrivi)\b/iu.test(
     text,
@@ -151,7 +171,7 @@ function mediaRehostFailureText(
   language: string,
 ): string {
   if (result.reason === 'size_exceeded') {
-    return '⚠️ Il video supera il limite massimo di 100MB per l\'upload tramite le API di Telegram.';
+    return "⚠️ Il video supera il limite massimo di 100MB per l'upload tramite le API di Telegram.";
   }
   const durationVars = durationLimitVars(result);
   if (durationVars) {
@@ -202,6 +222,65 @@ export async function handleMessage(
   if (!started) return;
   const tracking = await services.conversation.isTrackingEnabled(context.chatId);
   let addressed = !context.isGroup || context.isBotMentioned || context.isReplyToBot;
+
+  if (services.paroliere && message.messageText) {
+    const activeParoliere = await services.paroliere.getActiveGame(context.chatId);
+    if (activeParoliere) {
+      const intent = classifyParoliereIntent(message.messageText, {
+        isReplyToBot: context.isReplyToBot,
+        addressed,
+        botUsername,
+      });
+
+      if (intent.type !== 'assistant_message') {
+        const player = {
+          telegramId: person.telegramId,
+          userHandle: person.userHandle,
+          name: person.userHandle,
+        };
+
+        if (intent.type === 'letter_guess') {
+          const result = await services.paroliere.guess(context.chatId, player, intent.letter);
+          await ctx.reply(result.message, { parse_mode: 'HTML' }).catch(async () => {
+            await ctx.reply(result.message.replace(/<[^>]+>/g, ''));
+          });
+          return;
+        }
+
+        if (intent.type === 'word_guess') {
+          const result = await services.paroliere.guess(context.chatId, player, intent.word);
+          await ctx.reply(result.message, { parse_mode: 'HTML' }).catch(async () => {
+            await ctx.reply(result.message.replace(/<[^>]+>/g, ''));
+          });
+          return;
+        }
+
+        if (intent.type === 'request_hint') {
+          const hintMsg = await services.paroliere.unlockHint(context.chatId);
+          await ctx.reply(hintMsg, { parse_mode: 'HTML' }).catch(async () => {
+            await ctx.reply(hintMsg.replace(/<[^>]+>/g, ''));
+          });
+          return;
+        }
+
+        if (intent.type === 'request_leaderboard') {
+          const lbMsg = await services.paroliere.getLeaderboardText(context.chatId);
+          await ctx.reply(lbMsg, { parse_mode: 'HTML' }).catch(async () => {
+            await ctx.reply(lbMsg.replace(/<[^>]+>/g, ''));
+          });
+          return;
+        }
+
+        if (intent.type === 'request_stop') {
+          const stopMsg = await services.paroliere.stopRound(context.chatId, player);
+          await ctx.reply(stopMsg, { parse_mode: 'HTML' }).catch(async () => {
+            await ctx.reply(stopMsg.replace(/<[^>]+>/g, ''));
+          });
+          return;
+        }
+      }
+    }
+  }
   let socialQuestionResolution: import('../../social/index.js').SocialQuestionResolution | null =
     null;
   const mediaUrls = message.messageText
@@ -575,7 +654,8 @@ export async function handleMessage(
           '⚠️ Quota media giornaliera esaurita per questo gruppo! I rehost e i download riprenderanno automaticamente dopo la mezzanotte (00:00).';
         initialFailureNoticeMessageId = (await ctx.reply(notice).catch(() => null))?.message_id;
       } else if (linkMedia.reason === 'size_exceeded') {
-        const notice = '⚠️ Il video supera il limite massimo di 100MB per l\'upload tramite le API di Telegram.';
+        const notice =
+          "⚠️ Il video supera il limite massimo di 100MB per l'upload tramite le API di Telegram.";
         initialFailureNoticeMessageId = (await ctx.reply(notice).catch(() => null))?.message_id;
       } else {
         const durationVars = durationLimitVars(linkMedia);
@@ -588,12 +668,15 @@ export async function handleMessage(
     }
 
     if (linkMedia.handled && !bypassGroupPlan) {
-      void services.quota?.getMediaQuotaStatus?.(context.chatId)?.then((mediaQuota) => {
-        if (mediaQuota?.nearLimit) {
-          const quotaAlert = `⚠️ *Attenzione quota rehost:* Posso rehostare al massimo altri ${mediaQuota.remainingCount} video o ${mediaQuota.remainingMb}MB oggi, poi dovrai aspettare domani per il reset della quota Telegram API.`;
-          void ctx.reply(quotaAlert, { parse_mode: 'Markdown' }).catch(() => undefined);
-        }
-      })?.catch(() => undefined);
+      void services.quota
+        ?.getMediaQuotaStatus?.(context.chatId)
+        ?.then((mediaQuota) => {
+          if (mediaQuota?.nearLimit) {
+            const quotaAlert = `⚠️ *Attenzione quota rehost:* Posso rehostare al massimo altri ${mediaQuota.remainingCount} video o ${mediaQuota.remainingMb}MB oggi, poi dovrai aspettare domani per il reset della quota Telegram API.`;
+            void ctx.reply(quotaAlert, { parse_mode: 'Markdown' }).catch(() => undefined);
+          }
+        })
+        ?.catch(() => undefined);
     }
 
     if (linkMedia.injectedText) {
@@ -843,7 +926,9 @@ export async function handleMessage(
       onImageProgress,
     });
     if (outcome.suppressed) {
-      await (imageProgressReporter as ImageProgressReporter | null)?.delete().catch(() => undefined);
+      await (imageProgressReporter as ImageProgressReporter | null)
+        ?.delete()
+        .catch(() => undefined);
     }
     const meteredUsage = currentLlmUsage();
     if (meteredUsage?.calls) {
@@ -986,7 +1071,7 @@ export async function handleMessage(
     );
     const suppressContradictoryRefusal = hasExplicitArtifact && isRefusal(finalText);
     const suppressImageFillerText = hasExplicitImageArtifact;
-    const textToSend = (suppressContradictoryRefusal || suppressImageFillerText) ? '' : finalText;
+    const textToSend = suppressContradictoryRefusal || suppressImageFillerText ? '' : finalText;
     if (suppressContradictoryRefusal) {
       log.warn(
         { chatId: context.chatId, messageId: context.messageId, finalText },
@@ -1207,24 +1292,6 @@ export async function handleMessage(
         });
       if (sent) rememberBotMessage(sent.message_id);
     }
-function buildImagePlaygroundKeyboard(params: {
-  prompt?: string;
-  profile?: string;
-  aspectRatio?: '16:9' | '9:16' | '1:1';
-}): InlineKeyboard {
-  const promptId = cacheGeneratedImagePrompt({
-    prompt: params.prompt ?? 'creative image',
-    profile: params.profile,
-    aspectRatio: params.aspectRatio,
-  });
-  return new InlineKeyboard()
-    .text('🎨 Altro Stile', `sample_style|${promptId}`)
-    .text('🔁 Remix', `sample_remix|${promptId}`)
-    .row()
-    .text('📐 16:9', `sample_ratio|16:9|${promptId}`)
-    .text('📐 9:16', `sample_ratio|9:16|${promptId}`)
-    .text('📐 1:1', `sample_ratio|1:1|${promptId}`);
-}
 
     if ((outcome.imageBuffer || outcome.imageUrl) && !hasGeneratedArtifacts) {
       const photo = outcome.imageBuffer ? new InputFile(outcome.imageBuffer) : outcome.imageUrl!;
@@ -1507,27 +1574,34 @@ async function handleAnimeArchiveInteraction(
       replyToMessageId: context.repliedToMessageId,
       isAdmin: services.isAnimeArchiveAdmin(person, context),
       quotaBypass: input.quotaBypass,
+      deferKick: true,
       signal: AbortSignal.timeout(20_000),
     });
     // A casual "sì" with no pending prompt remains ordinary conversation.
     if (result.status === 'rejected' && result.reason === 'not_found') return false;
-    const consumedOffer =
-      result.status === 'cancelled'
-        ? result.offer
-        : result.status === 'queued'
+    try {
+      const consumedOffer =
+        result.status === 'cancelled'
           ? result.offer
-          : undefined;
-    const confirmationMessageId = consumedOffer?.confirmationMessageId;
-    if (confirmationMessageId) {
-      // Keep the consumed prompt as a visible audit trail, exactly like a button confirmation.
-      // Only retire its keyboard so the same action cannot be clicked again.
-      await ctx.api
-        .editMessageReplyMarkup(context.chatId, confirmationMessageId, {
-          reply_markup: { inline_keyboard: [] },
-        })
-        .catch(() => undefined);
+          : result.status === 'queued'
+            ? result.offer
+            : undefined;
+      const confirmationMessageId = consumedOffer?.confirmationMessageId;
+      if (confirmationMessageId) {
+        // Keep the consumed prompt as a visible audit trail, exactly like a button confirmation.
+        // Only retire its keyboard so the same action cannot be clicked again.
+        await ctx.api
+          .editMessageReplyMarkup(context.chatId, confirmationMessageId, {
+            reply_markup: { inline_keyboard: [] },
+          })
+          .catch(() => undefined);
+      }
+      await sendArchiveResult(ctx, services, result);
+    } finally {
+      if (result.status === 'queued') {
+        services.animeArchive.kickWorker();
+      }
     }
-    await sendArchiveResult(ctx, services, result);
     return true;
   }
 
@@ -1567,13 +1641,22 @@ async function sendArchiveResult(
         .attachSearchResultMessage(result.session.id, sent.message_id)
         .catch((err) => log.warn({ err }, 'anime archive search result attach failed'));
     }
-    if (ctx.chat?.id && result.status === 'queued') {
-      void services.quota?.getMediaQuotaStatus?.(ctx.chat.id)?.then((mediaQuota) => {
-        if (mediaQuota?.nearLimit) {
-          const quotaAlert = `⚠️ *Attenzione quota rehost:* Posso rehostare al massimo altri ${mediaQuota.remainingCount} video o ${mediaQuota.remainingMb}MB oggi, poi dovrai attendere domani per il reset della quota Telegram API.`;
-          void ctx.reply(quotaAlert, { parse_mode: 'Markdown' }).catch(() => undefined);
-        }
-      })?.catch(() => undefined);
+    const pendingCount =
+      result.status === 'queued'
+        ? result.job.episodes.filter((ep) => ep.status !== 'done').length
+        : 0;
+    const allCached =
+      result.status === 'queued' && (result.reusableCount ?? 0) >= pendingCount && pendingCount > 0;
+    if (ctx.chat?.id && result.status === 'queued' && !allCached) {
+      void services.quota
+        ?.getMediaQuotaStatus?.(ctx.chat.id)
+        ?.then((mediaQuota) => {
+          if (mediaQuota?.nearLimit) {
+            const quotaAlert = `⚠️ *Attenzione quota rehost:* Posso rehostare al massimo altri ${mediaQuota.remainingCount} video o ${mediaQuota.remainingMb}MB oggi, poi dovrai attendere domani per il reset della quota Telegram API.`;
+            void ctx.reply(quotaAlert, { parse_mode: 'Markdown' }).catch(() => undefined);
+          }
+        })
+        ?.catch(() => undefined);
     }
     return sent ? [sent.message_id] : [];
   }
@@ -1647,6 +1730,14 @@ export function archiveResultResponse(
       result.job.episodes.length === 1 && episode !== undefined
         ? `${result.job.series.title} — episodio ${episode}`
         : `${result.job.series.title} — ${result.job.episodes.length} episodi`;
+    const reusable = result.reusableCount ?? 0;
+    const pendingCount = result.job.episodes.filter((ep) => ep.status !== 'done').length;
+    const reuseNote =
+      reusable > 0 && pendingCount > 0
+        ? reusable >= pendingCount
+          ? '\n♻️ Già pronto su Telegram: lo invio subito senza riscaricare né consumare quota.'
+          : `\n♻️ ${reusable}/${pendingCount} episodi già pronti su Telegram senza riscaricare né consumare quota.`
+        : '';
     return {
       rawText:
         result.created || result.changed
@@ -1654,7 +1745,7 @@ export function archiveResultResponse(
               result.job.episodes.length === 1
                 ? 'Episodio in coda. Te lo mando qui appena è pronto.'
                 : 'Serie in coda, rigorosamente un episodio alla volta.'
-            }`
+            }${reuseNote}`
           : `Trovato su ${source}: ${target}.\nQuesta richiesta è già stata presa in carico.`,
       textFormat: 'plain',
     };
@@ -1665,12 +1756,22 @@ export function archiveResultResponse(
     const found = result.episode
       ? `${result.series.title} — episodio ${result.episode.number}`
       : `${result.series.title} — ${availableCount} ${availableCount === 1 ? 'episodio attualmente disponibile' : 'episodi attualmente disponibili'}`;
+    const reusable = result.reusableCount ?? 0;
+    const totalTarget = result.episode ? 1 : availableCount;
+    const reuseNote =
+      reusable > 0 && totalTarget > 0
+        ? totalTarget === 1
+          ? '\n♻️ Già presente su Telegram: se confermi lo condivido subito senza riscaricare né consumare quota.'
+          : reusable >= totalTarget
+            ? `\n♻️ Tutti i ${totalTarget} episodi sono già pronti su Telegram: verranno condivisi senza riscaricare né consumare quota.`
+            : `\n♻️ ${reusable}/${totalTarget} episodi sono già pronti su Telegram (senza riscaricare né consumare quota).`
+        : '';
     return {
       rawText: `Trovato su ${source}: ${found}.\n${
         result.episode
           ? 'Vuoi che te lo scarichi e rehosti qui?'
           : `Vuoi accodare ${availableCount === 1 ? 'questo episodio' : `questi ${availableCount} episodi`} su Telegram?`
-      }`,
+      }${reuseNote}`,
       textFormat: 'plain',
       keyboard: result.keyboard,
     };

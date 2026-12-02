@@ -22,8 +22,22 @@ export const imageCommand: CommandSpec = {
   needsTermsAccepted: true,
   priority: Priority.DEFAULT,
   quotaConversation: true,
-  async handle({ services, context, person, args, api }: HandlerInput): Promise<CommandResponse | null> {
-    return generate(services, context.chatId, args, undefined, person.userHandle, api, context.messageId);
+  async handle({
+    services,
+    context,
+    person,
+    args,
+    api,
+  }: HandlerInput): Promise<CommandResponse | null> {
+    return generate(
+      services,
+      context.chatId,
+      args,
+      undefined,
+      person.userHandle,
+      api,
+      context.messageId,
+    );
   },
 };
 
@@ -35,8 +49,22 @@ export const drawCommand: CommandSpec = {
   needsTermsAccepted: true,
   priority: Priority.DEFAULT,
   quotaConversation: true,
-  async handle({ services, context, person, args, api }: HandlerInput): Promise<CommandResponse | null> {
-    return generate(services, context.chatId, args, 'manga', person.userHandle, api, context.messageId);
+  async handle({
+    services,
+    context,
+    person,
+    args,
+    api,
+  }: HandlerInput): Promise<CommandResponse | null> {
+    return generate(
+      services,
+      context.chatId,
+      args,
+      'manga',
+      person.userHandle,
+      api,
+      context.messageId,
+    );
   },
 };
 
@@ -53,10 +81,7 @@ async function generate(
   const filteredArgs: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const current = args[i];
-    if (
-      (current === '--model' || current === '-m' || current === '--checkpoint') &&
-      args[i + 1]
-    ) {
+    if ((current === '--model' || current === '-m' || current === '--checkpoint') && args[i + 1]) {
       requestedModel = args[i + 1];
       i += 1;
     } else {

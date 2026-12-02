@@ -21,10 +21,7 @@ import type { GroundingService } from '../search/groundingService.js';
 import type { KnowledgeRetriever } from '../knowledge/knowledgeRetriever.js';
 import type { AnimeKnowledgeService } from '../anime/knowledgeService.js';
 import { parseAnimeIntent } from '../anime/knowledgeService.js';
-import {
-  parseNaturalAnimeRequest,
-  parseSemanticEpisodeNumber,
-} from '../anime/titles.js';
+import { parseNaturalAnimeRequest, parseSemanticEpisodeNumber } from '../anime/titles.js';
 import type {
   AnimeArchivePreparationResult,
   AnimeArchiveService,
@@ -177,7 +174,11 @@ export interface AgentRuntimeInput {
   nsfwEnabled?: boolean;
   signal?: AbortSignal;
   /** Live image generation progress callback for chat status messages. */
-  onImageProgress?: (update: { prompt: string; percent: number; stage?: string }) => void | Promise<void>;
+  onImageProgress?: (update: {
+    prompt: string;
+    percent: number;
+    stage?: string;
+  }) => void | Promise<void>;
 }
 
 export type RuntimeArtifactData = Extract<
@@ -320,20 +321,17 @@ export class AgentRuntime {
     const hasMediaResult = result.execution.results.some((run) => {
       if (run.status !== 'succeeded') return false;
       const data = asRuntimeData(run.output?.data);
-      return Boolean(data && (data.kind === 'image' || data.kind === 'video' || data.kind === 'music'));
+      return Boolean(
+        data && (data.kind === 'image' || data.kind === 'video' || data.kind === 'music'),
+      );
     });
     const pureMediaOrTransportPlan =
       (hasTransportResult || hasMediaResult) &&
       !result.plan.unmetOperations?.length &&
       result.plan.actions.every((action) =>
-        [
-          'media_prompt',
-          'image_gen',
-          'video_gen',
-          'music',
-          'link_media',
-          'anime_archive',
-        ].includes(action.tool),
+        ['media_prompt', 'image_gen', 'video_gen', 'music', 'link_media', 'anime_archive'].includes(
+          action.tool,
+        ),
       );
     const guardedText = pureMediaOrTransportPlan
       ? ''
@@ -856,7 +854,7 @@ export class AgentRuntime {
 
         const directUrlMatch = explicitUrl
           ? (this.deps.animeArchive.classifyUrl(explicitUrl) ??
-             this.deps.animeArchive.classifyText(explicitUrl)[0])
+            this.deps.animeArchive.classifyText(explicitUrl)[0])
           : undefined;
 
         let result: AnimeArchivePreparationResult;

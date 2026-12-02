@@ -128,6 +128,10 @@ export interface ModeDoc {
   nsfw: boolean;
   createdByHandle: string | null;
   createdAt: Date;
+  updatedByHandle?: string | null;
+  updatedAt?: Date | null;
+  activatedByHandle?: string | null;
+  activatedAt?: Date | null;
 }
 
 export type FactSource = 'manual' | 'auto' | 'introduction';

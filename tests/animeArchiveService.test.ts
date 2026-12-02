@@ -1510,6 +1510,60 @@ describe('AnimeArchiveService natural availability and textual confirmation', ()
       },
     );
   });
+
+  it('defers worker kick when requested so confirmation reply sends before worker progress/summary', async () => {
+    const series = animeUnitySeries();
+    const { service, jobs, kick } = harness({ animeUnitySeries: series });
+    const prepared = await service.prepareUrl({
+      url: ANIMEUNITY_SERIES_URL,
+      chatId: -1001,
+      threadId: null,
+      replyToMessageId: 10,
+      requesterTelegramId: 42,
+      isAdmin: true,
+    });
+    expect(prepared.status).toBe('confirmation_required');
+    if (prepared.status !== 'confirmation_required') return;
+    await service.attachConfirmationMessage(prepared.offer.id, 501);
+
+    const confirmed = await service.confirmCallback(['yes', prepared.offer.id], {
+      actorTelegramId: 42,
+      chatId: -1001,
+      confirmationMessageId: 501,
+      isAdmin: true,
+      deferKick: true,
+    });
+    expect(confirmed.status).toBe('queued');
+    expect(jobs.docs).toHaveLength(1);
+    expect(kick).not.toHaveBeenCalled();
+
+    service.kickWorker();
+    expect(kick).toHaveBeenCalledOnce();
+  });
+
+  it('bypasses quota preflight for an episode URL already archived on Telegram and exposes reusableCount', async () => {
+    const { service, canReserveMedia, jobs } = harness({
+      quota: { allowed: false, reason: 'media' },
+    });
+    jobs.reusableByKey.set('animeunity:1:101', 'BAAC-cached-101');
+
+    const result = await service.prepareDirectEpisode({
+      ...context,
+      chatId: -999,
+      url: ANIMEUNITY_EPISODE_URL,
+    });
+
+    expect(result).toMatchObject({ status: 'queued', created: true, reusableCount: 1 });
+    expect(canReserveMedia).not.toHaveBeenCalled();
+
+    const seriesOffer = await service.prepareSeries({
+      ...context,
+      chatId: -999,
+      isAdmin: true,
+      url: ANIMEUNITY_SERIES_URL,
+    });
+    expect(seriesOffer).toMatchObject({ status: 'confirmation_required', reusableCount: 1 });
+  });
 });
 
 describe('anime archive confirmation wire helpers', () => {
@@ -1766,7 +1820,25 @@ class InMemorySearches {
 class InMemoryJobs {
   readonly inputs: CreateAnimeArchiveJobInput[] = [];
   readonly docs: AnimeArchiveJobDoc[] = [];
+  readonly reusableByKey = new Map<string, string>();
   failNextCreate = false;
+
+  async findReusableSeriesEpisodeIds(input: {
+    source: string;
+    seriesId: string;
+    episodeIds: readonly string[];
+  }): Promise<Set<string>> {
+    const out = new Set<string>();
+    const seriesIds = [input.seriesId];
+    const prefix = /^(\d+)-/.exec(input.seriesId)?.[1];
+    if (input.source === 'animeunity' && prefix) seriesIds.push(prefix);
+    for (const id of input.episodeIds) {
+      if (seriesIds.some((sid) => this.reusableByKey.has(`${input.source}:${sid}:${id}`))) {
+        out.add(id);
+      }
+    }
+    return out;
+  }
 
   async create(input: CreateAnimeArchiveJobInput, now: Date) {
     this.inputs.push(structuredClone(input));

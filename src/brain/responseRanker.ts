@@ -175,6 +175,28 @@ export class ResponseRanker {
         problems.push('banned phrase');
       }
 
+      // Single-token fatigued motifs listed in forbiddenReferences (gentle preference, never a hard block)
+      const motifTokens = opts.plan.forbiddenReferences.filter((ref) => /^[\p{L}]{4,}$/u.test(ref));
+      if (motifTokens.length > 0) {
+        const candidateStems = new Set(
+          (norm.match(/[\p{L}]{4,}/gu) ?? []).map((w) => {
+            const fold = w.normalize('NFD').replace(/[\u0300-\u036f]/gu, '');
+            return fold.length >= 5 ? fold.replace(/[aeiou]$/u, '') : fold;
+          }),
+        );
+        const repeatedMotifs = motifTokens.filter((ref) => {
+          const fold = normalize(ref)
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/gu, '');
+          const stem = fold.length >= 5 ? fold.replace(/[aeiou]$/u, '') : fold;
+          return candidateStems.has(stem);
+        });
+        if (repeatedMotifs.length > 0) {
+          score -= Math.min(0.9, repeatedMotifs.length * 0.45);
+          problems.push(`stale motif: ${repeatedMotifs.slice(0, 2).join('+')}`);
+        }
+      }
+
       // verbatim memory not allowed
       for (const m of opts.memories) {
         if (!m.allowedToUseExplicitly && norm.includes(normalize(m.item.text))) {

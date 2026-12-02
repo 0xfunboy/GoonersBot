@@ -298,7 +298,9 @@ export function normalizeTitle(raw: string): string {
  */
 export function canonicalTitleKey(raw: string): string {
   const tokens = normalizeTitle(raw).split(' ').filter(Boolean);
-  const mapped = tokens.map((token) => ROMAN_NUMERALS.get(token) ?? ITALIAN_ORDINALS_MAP.get(token) ?? token);
+  const mapped = tokens.map(
+    (token) => ROMAN_NUMERALS.get(token) ?? ITALIAN_ORDINALS_MAP.get(token) ?? token,
+  );
   const meaningful = mapped.filter((token) => !NOISE_TOKENS.has(token));
   const kept = meaningful.length > 0 ? meaningful : mapped;
   return kept.join(' ');
@@ -329,7 +331,10 @@ export function parseSemanticEpisodeNumber(value: unknown): number | null {
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/\bepiso\s+dio\b/giu, 'episodio')
-    .replace(/\b(?:episodio|puntata|ep(?:isodio)?\.?|parte|p\.|cap(?:itolo)?\.?|e(?=\d)|ep(?=\d))\s*/giu, ' ')
+    .replace(
+      /\b(?:episodio|puntata|ep(?:isodio)?\.?|parte|p\.|cap(?:itolo)?\.?|e(?=\d)|ep(?=\d))\s*/giu,
+      ' ',
+    )
     .trim();
 
   const directMatch = normalized.match(/^(\d+(?:[.,]\d+)?)(?:[°a]|esimo|esima|mo|ma)?$/iu);

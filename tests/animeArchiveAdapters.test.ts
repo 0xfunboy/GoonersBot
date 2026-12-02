@@ -129,6 +129,17 @@ describe('anime archive URL boundaries', () => {
     expect(
       classifyAnimeUnityUrl('https://www.animeunity.so.attacker.test/anime/123-fixture-series'),
     ).toBeNull();
+    expect(
+      classifyAnimeUnityUrl('https://www.animeunity.co.attacker.test/anime/123-fixture-series'),
+    ).toBeNull();
+    expect(
+      classifyAnimeUnityUrl('https://www.animeunity.so/anime/123-fixture-series/9001'),
+    ).toMatchObject({
+      source: 'animeunity',
+      kind: 'episode',
+      episodeId: '9001',
+      canonicalUrl: AU_EPISODE_URL,
+    });
   });
 
   it('normalizes both HentaiSaturn episode surfaces without widening the host boundary', () => {
@@ -188,16 +199,122 @@ describe('AnimeUnity adapter', () => {
     expect(results[0]?.title).toBe('Overlord');
   });
 
-  it('uses the public GET archive surface and bounds the source limit', async () => {
-    const http = new FixtureHttpClient(() => AU_SEARCH_PAGE);
+  it('uses the public /api/search surface and bounds the source limit', async () => {
+    const apiSearchResponse = JSON.stringify({
+      data: [
+        {
+          id: 123,
+          title: 'Fixture Series',
+          slug: 'fixture-series',
+          default_status: 'completed',
+          total_episodes: 12,
+          year: '2026',
+          images: { poster: 'https://img.animeunity.cx/poster.jpg' },
+          genres: [{ name: 'Action' }],
+        },
+        {
+          id: 124,
+          title: 'Second Fixture',
+          slug: 'second-fixture',
+          default_status: 'ongoing',
+          total_episodes: 2,
+          genres: [],
+        },
+      ],
+    });
+    const http = new FixtureHttpClient(() => apiSearchResponse);
     const results = await new AnimeUnityAdapter(http).search('  fixture   series  ', 50);
 
     expect(results).toHaveLength(2);
+    expect(results[0]).toMatchObject({
+      source: 'animeunity',
+      sourceId: '123',
+      title: 'Fixture Series',
+      coverUrl: 'https://img.animeunity.cx/poster.jpg',
+      status: 'completed',
+      episodeCount: 12,
+      year: '2026',
+    });
     expect(http.calls).toHaveLength(1);
     const request = new URL(http.calls[0]?.url ?? 'https://invalid.test');
-    expect(request.pathname).toBe('/archivio');
-    expect(request.searchParams.get('title')).toBe('fixture series');
-    expect(http.calls[0]?.request.allowedHosts).toEqual(['animeunity.so']);
+    expect(request.pathname).toBe('/api/search');
+    expect(request.searchParams.get('q')).toBe('fixture series');
+    expect(http.calls[0]?.request.allowedHosts).toEqual([
+      'animeunity.cx',
+      'animeunity.co',
+      'animeunity.so',
+    ]);
+  });
+
+  it('parses Inertia animeunity.cx data-page metadata and resolves direct embedUrl on vixcloud.cc', async () => {
+    const pagePayload = JSON.stringify({
+      component: 'Anime',
+      props: {
+        anime: {
+          id: 6467,
+          slug: 'super-cube',
+          title: 'Super Cube',
+          title_ja: 'Chao Neng Lifang',
+          type: 'ona',
+          year: 2025,
+          total_episodes: 12,
+          default_status: 'completed',
+          score: '7.66',
+          images: { poster: 'https://img.animeunity.cx/poster.jpg' },
+          genres: [{ name: 'Action' }],
+          mal_id: 58000,
+        },
+        loadedEpisodes: {
+          episodes: [
+            {
+              id: 77650,
+              number: '1',
+              videos: [
+                { id: 110884, language: 'ita', is_hidden: false },
+                { id: 94129, language: 'chn', is_hidden: false },
+              ],
+            },
+          ],
+          total: 1,
+        },
+        embedUrl:
+          'https://vixcloud.cc/embed/801098?token=tok123&amp;expires=1800777600&amp;canPlayFHD=1',
+      },
+    });
+    const inertiaHtml = `<div id="app" data-page='${pagePayload}'></div>`;
+    const seriesUrl = 'https://animeunity.cx/anime/6467-super-cube';
+    const series = parseAnimeUnityPage(inertiaHtml, seriesUrl);
+    expect(series).toMatchObject({
+      sourceId: '6467',
+      title: 'Super Cube',
+      status: 'completed',
+      episodeCount: 12,
+      year: '2025',
+      score: 7.66,
+      genres: ['Action'],
+      externalIds: { mal: 58000 },
+    });
+    expect(series?.episodes[0]).toMatchObject({
+      sourceId: '94129',
+      number: '1',
+      canonicalUrl: 'https://animeunity.cx/anime/6467-super-cube/94129',
+    });
+
+    const http = new FixtureHttpClient((url) => {
+      if (url.hostname === 'animeunity.cx') return inertiaHtml;
+      if (url.hostname === 'vixcloud.cc') {
+        return `<script>
+          window.masterPlaylist = { params: { 'token': 'm1', 'expires': '2000000000' }, url: 'https://vixcloud.cc/playlist/801098' };
+          window.canPlayFHD = true
+        </script>`;
+      }
+      throw new Error(`unexpected URL: ${url.toString()}`);
+    });
+    const resolved = await new AnimeUnityAdapter(http).resolveMedia(series!.episodes[0]!);
+    expect(resolved.candidates[0]?.url).toBe(
+      'https://vixcloud.cc/playlist/801098?token=m1&expires=2000000000&h=1',
+    );
+    expect(resolved.candidates[0]?.requestHeaders.referer).toBe('https://vixcloud.cc/');
   });
 
   it('extracts direct download and player streams while discarding an attacker host', () => {
@@ -218,8 +335,11 @@ describe('AnimeUnity adapter', () => {
     expect(new URL(parsed.candidates[2]?.url ?? '').searchParams.get('expires')).toBe('2000000000');
   });
 
-  it('resolves the embed endpoint and signed VixCloud URLs just in time', async () => {
+  it('resolves legacy /embed-url endpoint and signed VixCloud URLs just in time', async () => {
     const http = new FixtureHttpClient((url) => {
+      if (url.pathname === '/anime/123-fixture-series/9001') {
+        return AU_PAGE;
+      }
       if (url.pathname === '/embed-url/9001') {
         return 'https://vixcloud.co/embed/fixture?token=sanitized';
       }
@@ -233,10 +353,11 @@ describe('AnimeUnity adapter', () => {
     await adapter.resolveMedia(episode as AnimeArchiveEpisode);
     await adapter.resolveMedia(episode as AnimeArchiveEpisode);
 
-    expect(
-      http.calls.filter((call) => new URL(call.url).pathname === '/embed-url/9001'),
-    ).toHaveLength(2);
-    expect(http.calls[0]?.request.headers).toMatchObject({
+    const embedCalls = http.calls.filter(
+      (call) => new URL(call.url).pathname === '/embed-url/9001',
+    );
+    expect(embedCalls).toHaveLength(2);
+    expect(embedCalls[0]?.request.headers).toMatchObject({
       'x-requested-with': 'XMLHttpRequest',
     });
   });
@@ -445,6 +566,54 @@ describe('StreamingCommunityAdapter', () => {
     expect(candidate.url).toContain('scz=1');
     expect(candidate.url).toContain('lang=it');
     expect(candidate.requestHeaders.referer).toContain('vixcloud.co/embed/793125');
+  });
+
+  it('resolves streamingcommunityz.mov vixcloud.cc embeds without forcing h=1 when canPlayFHD is false and preserves season URLs', async () => {
+    const seasonUrl = 'https://streamingcommunityz.mov/it/titles/66670-blade-runner-2099/season-2';
+    const classified = classifyStreamingCommunityUrl(seasonUrl);
+    expect(classified).toMatchObject({
+      source: 'streamingcommunity',
+      kind: 'series',
+      seriesId: '66670',
+      slug: 'blade-runner-2099',
+      canonicalSeriesUrl: seasonUrl,
+    });
+
+    const requestedUrls: string[] = [];
+    const watchHtml = `<div id="app" data-page='{"props":{"title":{"id":66670,"name":"Blade Runner 2099","slug":"blade-runner-2099","type":"tv","seasons_count":2}}}'></div>`;
+    const titlesSeason2Html = `<div id="app" data-page='{"props":{"loadedSeason":{"number":2,"episodes":[{"id":375745,"number":1,"name":"Ade"}]}}}'></div>`;
+    const iframeHtml = `<html><body><iframe src="https://vixcloud.cc/embed/801968?token=abc&amp;expires=1795593918&amp;lang=it&amp;scz=1"></iframe></body></html>`;
+    const vixHtml = `<script>
+      window.masterPlaylist = {
+        params: { 'token': 'm-tok', 'expires': '1800777931', 'asn': '' },
+        url: 'https://vixcloud.cc/playlist/801968'
+      }
+      window.canPlayFHD = false
+    </script>`;
+
+    const http = new FixtureHttpClient((url) => {
+      requestedUrls.push(url.toString());
+      if (url.pathname === '/it/watch/66670') return watchHtml;
+      if (url.pathname === '/it/titles/66670-blade-runner-2099/season-2') return titlesSeason2Html;
+      if (url.pathname === '/it/iframe/66670') return iframeHtml;
+      if (url.hostname === 'vixcloud.cc') return vixHtml;
+      throw new Error(`unexpected url: ${url.toString()}`);
+    });
+
+    const adapter = new StreamingCommunityAdapter(http);
+    const series = await adapter.getSeries(seasonUrl);
+    expect(series.canonicalUrl).toBe(seasonUrl);
+    expect(series.episodes).toHaveLength(1);
+    expect(series.episodes[0]?.sourceId).toBe('375745');
+    expect(requestedUrls).toContain(seasonUrl);
+
+    const media = await adapter.resolveMedia(series.episodes[0]!);
+    const candidate = media.candidates[0]!;
+    expect(candidate.url).toBe(
+      'https://vixcloud.cc/playlist/801968?token=m-tok&expires=1800777931&scz=1&lang=it',
+    );
+    expect(candidate.url).not.toContain('h=1');
+    expect(candidate.requestHeaders.referer).toBe('https://vixcloud.cc/embed/801968');
   });
 
   it('searches StreamingCommunity titles and maps result format', async () => {

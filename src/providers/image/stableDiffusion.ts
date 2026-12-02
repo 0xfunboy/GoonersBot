@@ -109,13 +109,7 @@ export class StableDiffusionGenerator implements ImageGenerator {
     const rating = options.rating ?? ratingFromProfile(profile);
     const providerPrompt = options.providerPrompts?.pony ?? userPrompt;
     assertMediaGenerationSafe(providerPrompt);
-    const model = await this.resolveModel(
-      profile,
-      medium,
-      rating,
-      options.signal,
-      options.model,
-    );
+    const model = await this.resolveModel(profile, medium, rating, options.signal, options.model);
     const workflow = workflowFor(profile, this.config, providerPrompt);
     const poseImage = options.poseReference?.toString('base64');
     const usesOpenPose = Boolean(poseImage && this.config.controlNet.enabled);

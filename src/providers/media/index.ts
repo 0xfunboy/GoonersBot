@@ -296,7 +296,10 @@ export class MediaProcessor {
       !this.canDescribeImage ||
       !this.llm.visionCompletion
     ) {
-      if (!options.nsfwEnabled && (options.rating === 'suggestive' || options.rating === 'explicit')) {
+      if (
+        !options.nsfwEnabled &&
+        (options.rating === 'suggestive' || options.rating === 'explicit')
+      ) {
         throw new Error('adult-only image generation requires visual age verification');
       }
       return {
@@ -309,7 +312,8 @@ export class MediaProcessor {
     let generationAttempts = first.generationAttempts ?? 1;
     let qaVisionCalls = 1;
     const requestedRating = options.rating ?? (options.nsfwEnabled ? 'explicit' : 'safe');
-    const isAdultRated = options.nsfwEnabled || requestedRating === 'suggestive' || requestedRating === 'explicit';
+    const isAdultRated =
+      options.nsfwEnabled || requestedRating === 'suggestive' || requestedRating === 'explicit';
     const requireAdultOnly = isAdultRated && (options.expectsPeople ?? true);
     await options.onProgress?.(95, 'verifica conformità visiva...');
     const firstQa = await this.inspectGeneratedImage(

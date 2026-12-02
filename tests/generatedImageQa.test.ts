@@ -582,14 +582,27 @@ describe('generated-image visual QA', () => {
       }),
     }));
     const llm = {
-      capabilities: { chat: true, vision: true, transcription: false, imageGeneration: false, tts: false, embeddings: false },
+      capabilities: {
+        chat: true,
+        vision: true,
+        transcription: false,
+        imageGeneration: false,
+        tts: false,
+        embeddings: false,
+      },
       visionCompletion: vision,
     } as unknown as LLMProvider;
-    const media = new MediaProcessor(llm, undefined, undefined, { enabled: true, generate } as ImageGenerator, {
-      enabled: true,
-      minScore: 0.72,
-      maxRetries: 2,
-    });
+    const media = new MediaProcessor(
+      llm,
+      undefined,
+      undefined,
+      { enabled: true, generate } as ImageGenerator,
+      {
+        enabled: true,
+        minScore: 0.72,
+        maxRetries: 2,
+      },
+    );
 
     const result = await media.generateImage('explicit sexy girl prompt', {
       qualityBrief: 'one adult woman',
@@ -623,14 +636,27 @@ describe('generated-image visual QA', () => {
       }),
     }));
     const llm = {
-      capabilities: { chat: true, vision: true, transcription: false, imageGeneration: false, tts: false, embeddings: false },
+      capabilities: {
+        chat: true,
+        vision: true,
+        transcription: false,
+        imageGeneration: false,
+        tts: false,
+        embeddings: false,
+      },
       visionCompletion: vision,
     } as unknown as LLMProvider;
-    const media = new MediaProcessor(llm, undefined, undefined, { enabled: true, generate } as ImageGenerator, {
-      enabled: true,
-      minScore: 0.72,
-      maxRetries: 0,
-    });
+    const media = new MediaProcessor(
+      llm,
+      undefined,
+      undefined,
+      { enabled: true, generate } as ImageGenerator,
+      {
+        enabled: true,
+        minScore: 0.72,
+        maxRetries: 0,
+      },
+    );
 
     const result = await media.generateImage('explicit prompt', {
       qualityBrief: 'one adult woman',

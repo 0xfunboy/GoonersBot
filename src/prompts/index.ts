@@ -61,8 +61,28 @@ export function buildNsfwSafety(): string {
 }
 
 // ---- 2. mode behavior ----
+const MODE_PREFIX_DELIM_RE = /^[.:\n-]/u;
+const MODE_PREFIX_STRIP_RE = /^[.:\s\n-]+/u;
+
+/** Remove a redundant leading "<modeName>." / "<modeName>:" prefix from stored descriptions. */
+export function formatModeInstruction(modeName: string, modeDescription: string): string {
+  const name = modeName.trim();
+  const desc = modeDescription.trim();
+  if (!name || !desc) return desc;
+  if (!desc.toLowerCase().startsWith(name.toLowerCase())) return desc;
+  const rest = desc.slice(name.length);
+  if (!MODE_PREFIX_DELIM_RE.test(rest)) return desc;
+  const body = rest.replace(MODE_PREFIX_STRIP_RE, '').trim();
+  return body.length > 0 ? body : desc;
+}
+
 export function buildModeSection(modeName: string, modeDescription: string): string {
-  return `CURRENT MODE - ${modeName}:\n${modeDescription}`;
+  const instruction = formatModeInstruction(modeName, modeDescription);
+  return [
+    `CURRENT MODE - ${modeName}:`,
+    instruction,
+    '(Style lens only: vary vocabulary and imagery across turns, never repeat the same prop or closing structure twice in a row, and stay direct/helpful when utility demands it.)',
+  ].join('\n');
 }
 
 // ---- system prompt assembly (mirrors get_reply_system_prompt) ----
@@ -224,7 +244,7 @@ export function buildAutoEngagePrompt(params: {
     })
     .join('\n');
   return [
-    `Current mode: ${params.modeName} - ${params.modeDescription}`,
+    `Current mode: ${params.modeName} - ${formatModeInstruction(params.modeName, params.modeDescription)}`,
     `Recent chat:\n${compactHistory || '[empty]'}`,
     `Latest message from ${params.userHandle}${params.replyToHandle ? ` →${params.replyToHandle}` : ''}: ${params.currentMessage.slice(0, 500)}`,
     params.replyToText

@@ -2,6 +2,7 @@ import type { Person, TranscribedMessage } from '../domain/types.js';
 import type { ReplyPlan, SceneAnalysis } from '../brain/types.js';
 import type { RetrievedMemory } from '../memory/types.js';
 import type { StoredMessage } from '../storage/repositories/messages.js';
+import { formatModeInstruction } from './index.js';
 
 const fmt = (d: Date): string => d.toISOString().replace('T', ' ').slice(11, 16);
 
@@ -110,7 +111,8 @@ export function buildGeneratorSystem(params: {
     '  is supplied, admit that limitation; never answer the new media from an older replied transcript.',
     '- If the message contains a replied-media transcript and the user explicitly asks to transcribe /',
     '  "cosa dice" / "cosa dicono", REPORT the actual transcript content, then add your remark.',
-    `- Current mode "${params.modeName}": ${params.modeDescription}`,
+    `- Current mode "${params.modeName}": ${formatModeInstruction(params.modeName, params.modeDescription)}`,
+    '- Treat specific images, props, catchphrases or closing examples in the current mode as optional flavoring, NOT mandatory checkboxes on every turn. Rotate metaphors and endings continuously across consecutive replies, and drop mode theatrics whenever a direct or practical answer works better.',
     `- Right now it is ${nowString(params.language)}. You know today's date and time. Only treat`,
     '  something as "news / just happened / recent" if it genuinely is; never present old stuff as fresh.',
     '',

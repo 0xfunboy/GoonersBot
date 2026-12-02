@@ -41,4 +41,21 @@ describe('StyleEngine.recurringTics', () => {
     ]);
     expect(fatigued.some((item) => /REPORT\/VERBALE/i.test(item))).toBe(true);
   });
+
+  it('detects fatigued single-word props across multiple recent replies without blocking user topic', () => {
+    const recent = [
+      rec('Il fumo sale verso il corvo sul tetto, sempre uguale'),
+      rec('Tra corvi e fuoco non capisci più niente'),
+      rec('Anche questo fumo spegne ogni fiamma'),
+    ];
+    const motifs = engine.fatiguedMotifs(recent, 'ma oggi c è il sole?');
+    expect(motifs).toContain('corvo');
+    expect(motifs).toContain('fumo');
+    expect(motifs).not.toContain('sempre');
+
+    // If the user explicitly asks about "corvo", do not mark it fatigued for this turn.
+    const contextual = engine.fatiguedMotifs(recent, 'hai visto quel corvo sul balcone?');
+    expect(contextual).not.toContain('corvo');
+    expect(contextual).toContain('fumo');
+  });
 });

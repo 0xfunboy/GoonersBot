@@ -64,6 +64,8 @@ import { ConversationThreadTracker } from './threadTracker.js';
 import { DocumentProcessor } from '../documents/documentProcessor.js';
 import { CapabilityForge } from '../capabilities/forge.js';
 import { LocalDevelopmentService } from '../capabilities/localDevelopmentService.js';
+import { ParoliereService } from '../games/paroliere/service.js';
+import { GifService, gifService } from './gif/index.js';
 import {
   SocialLearningPipeline,
   SocialObservationMiner,
@@ -162,6 +164,8 @@ export class Services {
   readonly documents: DocumentProcessor;
   readonly capabilities: CapabilityForge;
   readonly localDevelopment: LocalDevelopmentService;
+  readonly paroliere: ParoliereService;
+  readonly gif: GifService = gifService;
   /** per-user, per-chat anti-spam cooldown for command invocations */
   readonly commandRateLimit: Cooldown;
 
@@ -332,6 +336,7 @@ export class Services {
       storePath: env.CAPABILITY_STORE_PATH,
       autoInstallResearch: env.CAPABILITY_AUTO_INSTALL_RESEARCH,
     });
+    this.paroliere = new ParoliereService(storage.paroliere, llm);
     this.selfKnowledge = new SelfKnowledgeService(config, storage, this.capabilities, () =>
       this.runtimeCapabilitySnapshot(),
     );

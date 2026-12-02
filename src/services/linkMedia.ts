@@ -32,6 +32,7 @@ import {
   videoThumbnail,
 } from '../providers/media/linkMedia/normalizer.js';
 import { extractVideoFrame } from '../providers/voice/ffmpeg.js';
+import { isInvalidTelegramFileReference } from '../providers/media/linkMedia/telegramErrors.js';
 import {
   sendPreparedMedia,
   sendCachedMedia,
@@ -162,7 +163,11 @@ export class LinkMediaService {
       if (/\b(?:youtube\.com|youtu\.be)\b/i.test(u.hostname)) {
         return Math.max(900, this.cfg.maxDurationSeconds);
       }
-      if (/(?:^|\.)(?:streamingcommunity[a-z0-9-]*\.[a-z]{2,}|vixcloud\.co|vix-content\.net)$/i.test(u.hostname)) {
+      if (
+        /(?:^|\.)(?:streamingcommunity[a-z0-9-]*\.[a-z]{2,}|vixcloud\.(?:co|cc)|vix-content\.net)$/i.test(
+          u.hostname,
+        )
+      ) {
         return Math.max(14400, this.cfg.maxDurationSeconds);
       }
     } catch {
@@ -1131,19 +1136,6 @@ function isStreamManifest(item: ExtractedMediaItem, url: URL): boolean {
     mime === 'application/x-mpegurl' ||
     mime === 'application/mpegurl' ||
     mime === 'application/dash+xml'
-  );
-}
-
-function isInvalidTelegramFileReference(err: unknown): boolean {
-  const record = err && typeof err === 'object' ? (err as Record<string, unknown>) : undefined;
-  const message = [
-    err instanceof Error ? err.message : '',
-    typeof record?.['description'] === 'string' ? record['description'] : '',
-  ]
-    .join(' ')
-    .toLowerCase();
-  return /wrong file identifier|invalid file(?:_| )id|file(?:_| )reference|failed to get http url content/.test(
-    message,
   );
 }
 

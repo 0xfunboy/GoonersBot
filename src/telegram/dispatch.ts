@@ -203,43 +203,47 @@ async function finish(
     if (!response) return;
     // Terms prompts disappear; durable action prompts may instead remain as an audit trail with
     // their now-consumed buttons removed.
-    if (response.deleteOrigin && ctx.callbackQuery) {
-      await ctx.deleteMessage().catch(() => undefined);
-    } else if (response.clearOriginKeyboard && ctx.callbackQuery?.message?.message_id) {
-      await ctx.api
-        .editMessageReplyMarkup(
-          prepared.input.context.chatId,
-          ctx.callbackQuery.message.message_id,
-          {
-            reply_markup: { inline_keyboard: [] },
-          },
-        )
-        .catch(() => undefined);
+    try {
+      if (response.deleteOrigin && ctx.callbackQuery) {
+        await ctx.deleteMessage().catch(() => undefined);
+      } else if (response.clearOriginKeyboard && ctx.callbackQuery?.message?.message_id) {
+        await ctx.api
+          .editMessageReplyMarkup(
+            prepared.input.context.chatId,
+            ctx.callbackQuery.message.message_id,
+            {
+              reply_markup: { inline_keyboard: [] },
+            },
+          )
+          .catch(() => undefined);
+      }
+      // /del: delete the replied-to bot message and optionally the command message itself.
+      if (response.deleteRepliedMessage) {
+        await ctx.api
+          .deleteMessage(prepared.input.context.chatId, response.deleteRepliedMessage)
+          .catch(() => undefined);
+      }
+      if (response.deleteOriginCommand && ctx.message?.message_id) {
+        await ctx.api
+          .deleteMessage(prepared.input.context.chatId, ctx.message.message_id)
+          .catch(() => undefined);
+      }
+      // If the response has no text content after deletions, skip the send step.
+      if (
+        response.deleteRepliedMessage &&
+        !response.text &&
+        !response.rawText &&
+        !response.imageBuffer &&
+        !response.imageUrl
+      ) {
+        return;
+      }
+      const localized = await localizeResponse(services, prepared.input.context.chatId, response);
+      const sent = await sendResponse(ctx, localized);
+      if (response.ephemeralMs) scheduleDelete(ctx, sent, response.ephemeralMs);
+    } finally {
+      response.afterSend?.();
     }
-    // /del: delete the replied-to bot message and optionally the command message itself.
-    if (response.deleteRepliedMessage) {
-      await ctx.api
-        .deleteMessage(prepared.input.context.chatId, response.deleteRepliedMessage)
-        .catch(() => undefined);
-    }
-    if (response.deleteOriginCommand && ctx.message?.message_id) {
-      await ctx.api
-        .deleteMessage(prepared.input.context.chatId, ctx.message.message_id)
-        .catch(() => undefined);
-    }
-    // If the response has no text content after deletions, skip the send step.
-    if (
-      response.deleteRepliedMessage &&
-      !response.text &&
-      !response.rawText &&
-      !response.imageBuffer &&
-      !response.imageUrl
-    ) {
-      return;
-    }
-    const localized = await localizeResponse(services, prepared.input.context.chatId, response);
-    const sent = await sendResponse(ctx, localized);
-    if (response.ephemeralMs) scheduleDelete(ctx, sent, response.ephemeralMs);
   } catch (err) {
     log.error({ err }, 'handler failed');
     const localized = await localizeResponse(services, chatId, { text: 'generation_failed' });

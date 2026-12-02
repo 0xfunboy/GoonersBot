@@ -68,6 +68,8 @@ export async function localizeResponse(
   if (response.imageUrl !== undefined) out.imageUrl = response.imageUrl;
   if (response.imageBuffer !== undefined) out.imageBuffer = response.imageBuffer;
   if (response.imageSpoiler !== undefined) out.imageSpoiler = response.imageSpoiler;
+  if (response.animationUrl !== undefined) out.animationUrl = response.animationUrl;
+  if (response.animationBuffer !== undefined) out.animationBuffer = response.animationBuffer;
   if (response.audioBuffer !== undefined) out.audioBuffer = response.audioBuffer;
   if (response.videoBuffer !== undefined) out.videoBuffer = response.videoBuffer;
   if (response.videoSpoiler !== undefined) out.videoSpoiler = response.videoSpoiler;
@@ -165,6 +167,25 @@ export async function sendResponse(
           ...(reply_markup ? { reply_markup } : {}),
         });
       const sent = await sendMediaWithCaptionFallback(sendVideo, Boolean(captionRendered));
+      await sendOverflowText();
+      return sent;
+    }
+    if (response.animationBuffer || response.animationUrl) {
+      const sendAnimation = (formatted: boolean) =>
+        ctx.replyWithAnimation(
+          response.animationBuffer
+            ? new InputFile(response.animationBuffer)
+            : response.animationUrl!,
+          {
+            ...replyOpts,
+            ...(formatted && captionRendered ? { parse_mode: captionRendered.parseMode } : {}),
+            ...(captionRendered
+              ? { caption: formatted ? captionRendered.text : (plainText ?? '') }
+              : {}),
+            ...(reply_markup ? { reply_markup } : {}),
+          },
+        );
+      const sent = await sendMediaWithCaptionFallback(sendAnimation, Boolean(captionRendered));
       await sendOverflowText();
       return sent;
     }

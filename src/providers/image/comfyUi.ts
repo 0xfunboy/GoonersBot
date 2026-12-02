@@ -64,8 +64,7 @@ export class ComfyUiGenerator implements ImageGenerator {
     throwIfAborted(options.signal);
 
     const clientId = `goonerbot-${randomUUID().slice(0, 8)}`;
-    const rawPrompt =
-      options.providerPrompts?.qwen ?? options.providerPrompts?.agnes ?? userPrompt;
+    const rawPrompt = options.providerPrompts?.qwen ?? options.providerPrompts?.agnes ?? userPrompt;
     const effectivePrompt = enforceQwenAdultSubject(rawPrompt);
     assertMediaGenerationSafe(effectivePrompt);
 
@@ -103,7 +102,12 @@ export class ComfyUiGenerator implements ImageGenerator {
     log.info({ promptId }, 'ComfyUI prompt queued; waiting for execution to complete');
     await options.onProgress?.(15, 'in coda su GPU...');
 
-    const imageInfo = await this.waitForCompletion(promptId, options.signal, options.onProgress, clientId);
+    const imageInfo = await this.waitForCompletion(
+      promptId,
+      options.signal,
+      options.onProgress,
+      clientId,
+    );
     log.info({ promptId, imageInfo }, 'ComfyUI generation completed; downloading artifact');
 
     const buffer = await this.downloadImage(imageInfo, options.signal);
@@ -249,9 +253,8 @@ export class ComfyUiGenerator implements ImageGenerator {
           const item = history[promptId];
           if (item) {
             if (item.status?.status_str === 'error') {
-              const errorMsg = item.status.messages
-                ?.map((m) => JSON.stringify(m[1]))
-                .join(' ') || 'unknown error';
+              const errorMsg =
+                item.status.messages?.map((m) => JSON.stringify(m[1])).join(' ') || 'unknown error';
               throw new Error(`ComfyUI execution failed: ${errorMsg}`);
             }
 
@@ -269,7 +272,9 @@ export class ComfyUiGenerator implements ImageGenerator {
         await abortableDelay(POLL_INTERVAL_MS, signal);
       }
 
-      throw new Error(`ComfyUI generation timed out after ${Math.round(this.config.timeoutMs / 1000)}s`);
+      throw new Error(
+        `ComfyUI generation timed out after ${Math.round(this.config.timeoutMs / 1000)}s`,
+      );
     } finally {
       if (ws) {
         try {
@@ -294,10 +299,7 @@ export class ComfyUiGenerator implements ImageGenerator {
     return null;
   }
 
-  private async downloadImage(
-    image: ComfyImageOutput,
-    signal?: AbortSignal,
-  ): Promise<Buffer> {
+  private async downloadImage(image: ComfyImageOutput, signal?: AbortSignal): Promise<Buffer> {
     const params = new URLSearchParams({
       filename: image.filename,
       subfolder: image.subfolder ?? '',
@@ -320,11 +322,7 @@ export class ComfyUiGenerator implements ImageGenerator {
     return buffer;
   }
 
-  private async postJson<T>(
-    path: string,
-    body: unknown,
-    signal?: AbortSignal,
-  ): Promise<T> {
+  private async postJson<T>(path: string, body: unknown, signal?: AbortSignal): Promise<T> {
     const res = await this.fetchSafe(path, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -346,9 +344,10 @@ export class ComfyUiGenerator implements ImageGenerator {
   }
 }
 
-function resolveDimensions(
-  aspectRatio?: ImageGenerationOptions['aspectRatio'],
-): { width: number; height: number } {
+function resolveDimensions(aspectRatio?: ImageGenerationOptions['aspectRatio']): {
+  width: number;
+  height: number;
+} {
   switch (aspectRatio) {
     case '16:9':
       return { width: 1344, height: 768 };

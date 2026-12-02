@@ -40,9 +40,14 @@ vi.mock('../src/providers/media/linkMedia/ytdlp.js', () => ({
   downloadWithYtdlp: mocks.ytdlp,
 }));
 
-vi.mock('../src/providers/media/linkMedia/telegramSender.js', () => ({
-  sendPreparedMediaToChat: mocks.send,
-}));
+vi.mock('../src/providers/media/linkMedia/telegramSender.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../src/providers/media/linkMedia/telegramSender.js')>();
+  return {
+    ...actual,
+    sendPreparedMediaToChat: mocks.send,
+  };
+});
 
 vi.mock('../src/providers/media/linkMedia/normalizer.js', async (importOriginal) => {
   const actual =
@@ -256,6 +261,7 @@ interface WorkerHarness {
     releaseJob: ReturnType<typeof vi.fn>;
     pauseJobForQuota: ReturnType<typeof vi.fn>;
     listTerminal: ReturnType<typeof vi.fn>;
+    findReusableEpisodeReceipts: ReturnType<typeof vi.fn>;
   };
   notifications: {
     claim: ReturnType<typeof vi.fn>;
@@ -325,6 +331,7 @@ function harness(
   const releaseJob = vi.fn().mockResolvedValue(true);
   const pauseJobForQuota = vi.fn().mockResolvedValue(job);
   const listTerminal = vi.fn().mockResolvedValue(options.terminal ?? []);
+  const findReusableEpisodeReceipts = vi.fn().mockResolvedValue([]);
   const notifications = {
     claim: vi.fn().mockResolvedValue(true),
     release: vi.fn().mockResolvedValue(true),
@@ -344,6 +351,7 @@ function harness(
     releaseJob,
     pauseJobForQuota,
     listTerminal,
+    findReusableEpisodeReceipts,
   };
   const storage = {
     animeArchive: { jobs },
@@ -413,7 +421,7 @@ async function runHarness(
     if (options.waitFor === 'failure') {
       expect(
         state.jobs.failEpisode.mock.calls.length > 0 ||
-        state.jobs.pauseJobForQuota.mock.calls.length > 0,
+          state.jobs.pauseJobForQuota.mock.calls.length > 0,
       ).toBe(true);
     }
     if (options.waitFor === 'summary') expect(state.sendMessage).toHaveBeenCalled();
@@ -845,5 +853,187 @@ describe('anime archive worker safety boundaries', () => {
       terminal.destination.chatId,
     );
     expect(buildFinalSummaryText(terminal)).toBe(text);
+  });
+
+  it('allows vixcloud.cc HLS playlists for streamingcommunity and cleans up progress on terminal failure', async () => {
+    const scJob = archiveJob({
+      source: 'streamingcommunity',
+      series: {
+        id: '66670',
+        canonicalUrl: 'https://streamingcommunityz.mov/it/watch/66670',
+        title: 'Blade Runner 2099',
+      },
+      episodes: [
+        episodeRow({
+          canonicalUrl: 'https://streamingcommunityz.mov/it/watch/66670?e=375745',
+        }),
+      ],
+    });
+    const state = harness({
+      job: scJob,
+      candidates: [
+        {
+          url: 'https://vixcloud.cc/playlist/801968?token=ok&expires=1800777931&scz=1&lang=it',
+          kind: 'stream',
+          label: 'StreamingCommunity HD',
+          mimeType: 'application/x-mpegurl',
+          requestHeaders: { referer: 'https://vixcloud.cc/embed/801968' },
+        },
+      ],
+    });
+    const deleteMessage = vi.fn().mockResolvedValue(true);
+    (state.api as unknown as { editMessageText: unknown; deleteMessage: unknown }).editMessageText =
+      vi.fn().mockResolvedValue({});
+    (state.api as unknown as { deleteMessage: unknown }).deleteMessage = deleteMessage;
+
+    mocks.ytdlp.mockImplementation(
+      async (
+        _url: string,
+        candidateDir: string,
+        options: { validateUrl?: (u: string) => void },
+      ) => {
+        options.validateUrl?.('https://vixcloud.cc/storage/enc.key');
+        options.validateUrl?.('https://sc-u1-01.vix-content.net/hls/0000.ts');
+        const outFile = join(candidateDir, 'video.mp4');
+        await writeFile(outFile, Buffer.from('video'));
+        return { file: outFile, title: 'Ade', mime: 'video/mp4' };
+      },
+    );
+
+    await runHarness(state, { waitFor: 'complete' });
+    expect(mocks.ytdlp).toHaveBeenCalledOnce();
+    expect(mocks.send).toHaveBeenCalledOnce();
+
+    // Also verify terminal failed jobs delete their temporary progress message cleanly before summary.
+    const failState = harness({
+      job: scJob,
+      candidates: [
+        {
+          url: 'https://vixcloud.cc/playlist/801968?token=bad',
+          kind: 'stream',
+          label: 'StreamingCommunity HD',
+          mimeType: 'application/x-mpegurl',
+          requestHeaders: { referer: 'https://vixcloud.cc/embed/801968' },
+        },
+      ],
+    });
+    const failDelete = vi.fn().mockResolvedValue(true);
+    (
+      failState.api as unknown as { editMessageText: unknown; deleteMessage: unknown }
+    ).editMessageText = vi.fn().mockResolvedValue({});
+    (failState.api as unknown as { deleteMessage: unknown }).deleteMessage = failDelete;
+    failState.jobs.finalizeJob.mockResolvedValue({
+      ...scJob,
+      state: 'failed',
+      summary: {
+        total: 1,
+        completed: 0,
+        failed: 1,
+        pending: 0,
+        running: 0,
+        skipped: 0,
+        failedEpisodes: [],
+      },
+    });
+    mocks.ytdlp.mockRejectedValue(new Error('non-retryable error'));
+
+    await runHarness(failState, { waitFor: 'failure' });
+    await vi.waitFor(() => expect(failDelete).toHaveBeenCalledWith(scJob.destination.chatId, 501));
+  });
+
+  it('reuses a cross-chat Telegram file_id without source download or quota charge, and falls back when invalid', async () => {
+    const scJob = archiveJob({
+      source: 'streamingcommunity',
+      destination: { chatId: -100999, threadId: 7, replyToMessageId: 55 },
+      series: {
+        id: '66670',
+        canonicalUrl: 'https://streamingcommunityz.mov/it/titles/66670-blade-runner-2099/season-1',
+        title: 'Blade Runner 2099',
+      },
+      episodes: [
+        episodeRow({
+          id: '375745',
+          number: 1,
+          canonicalUrl: 'https://streamingcommunityz.mov/it/watch/66670?e=375745',
+        }),
+      ],
+    });
+    const state = harness({ job: scJob });
+    state.canReserveMedia.mockResolvedValue({ allowed: false, reason: 'media' });
+    state.jobs.findReusableEpisodeReceipts.mockResolvedValue([
+      {
+        chatId: -100111,
+        messageId: 12,
+        fileId: 'BAAC-existing-ep1',
+        fileUniqueId: 'uniq-ep1',
+        mediaKind: 'video',
+      },
+    ]);
+    const sendVideo = vi.fn().mockResolvedValue({
+      message_id: 88,
+      video: { file_id: 'BAAC-existing-ep1', file_unique_id: 'uniq-ep1' },
+    });
+    (state.api as unknown as { sendVideo: unknown; sendDocument: unknown }).sendVideo = sendVideo;
+    (state.api as unknown as { sendDocument: unknown }).sendDocument = vi.fn();
+
+    await runHarness(state, { waitFor: 'complete' });
+
+    expect(sendVideo).toHaveBeenCalledWith(
+      -100999,
+      'BAAC-existing-ep1',
+      expect.objectContaining({
+        caption: 'Blade Runner 2099 — Episodio 1',
+        supports_streaming: true,
+        message_thread_id: 7,
+        reply_parameters: { message_id: 55 },
+      }),
+      expect.any(AbortSignal),
+    );
+    expect(state.getEpisode).not.toHaveBeenCalled();
+    expect(state.resolveMedia).not.toHaveBeenCalled();
+    expect(mocks.download).not.toHaveBeenCalled();
+    expect(mocks.ytdlp).not.toHaveBeenCalled();
+    expect(mocks.send).not.toHaveBeenCalled();
+    expect(state.canReserveMedia).not.toHaveBeenCalled();
+    expect(state.reserveMedia).not.toHaveBeenCalled();
+    expect(state.jobs.completeEpisode).toHaveBeenCalledWith(
+      scJob.id,
+      '375745',
+      expect.any(String),
+      expect.any(String),
+      expect.objectContaining({
+        chatId: -100999,
+        messageId: 88,
+        fileId: 'BAAC-existing-ep1',
+        fileUniqueId: 'uniq-ep1',
+        mediaKind: 'video',
+      }),
+    );
+
+    // Fallback: if Telegram rejects the cached file_id as invalid, abort latch and download normally.
+    const fbState = harness({
+      job: archiveJob({ ...scJob, id: 'aj_fallback' }),
+      candidates: [directCandidate(1)],
+    });
+    fbState.jobs.findReusableEpisodeReceipts.mockResolvedValue([
+      { chatId: -100111, messageId: 12, fileId: 'BAAC-stale', mediaKind: 'video' },
+    ]);
+    const staleSendVideo = vi
+      .fn()
+      .mockRejectedValue(new Error('Bad Request: wrong file identifier/HTTP URL specified'));
+    (fbState.api as unknown as { sendVideo: unknown; sendDocument: unknown }).sendVideo =
+      staleSendVideo;
+    (fbState.api as unknown as { sendDocument: unknown }).sendDocument = vi.fn();
+    fbState.getEpisode.mockResolvedValue({
+      ...resolvedEpisode(scJob, scJob.episodes[0]!),
+      sourceId: '375745',
+    });
+
+    await runHarness(fbState, { waitFor: 'complete' });
+
+    expect(staleSendVideo).toHaveBeenCalledOnce();
+    expect(fbState.jobs.abortEpisodeDelivery).toHaveBeenCalledOnce();
+    expect(fbState.reserveMedia).toHaveBeenCalledOnce();
+    expect(mocks.send).toHaveBeenCalledOnce();
   });
 });

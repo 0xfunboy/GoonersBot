@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   sanitizeTelegramFilename,
   sendCachedMedia,
+  sendCachedPreparedMediaToChat,
   sendPreparedMedia,
   sendPreparedMediaToChat,
   type PreparedMediaTelegramApi,
@@ -95,7 +96,12 @@ describe('link-media Telegram sender', () => {
         video: { thumbnailPath: '/tmp/thumb.jpg' },
         signal,
       }),
-    ).resolves.toEqual({ fileId: 'video-21', messageId: 21, kind: 'video' });
+    ).resolves.toEqual({
+      fileId: 'video-21',
+      fileUniqueId: null,
+      messageId: 21,
+      kind: 'video',
+    });
 
     expect(sendVideo).toHaveBeenCalledTimes(2);
     for (const call of sendVideo.mock.calls) {
@@ -127,7 +133,12 @@ describe('link-media Telegram sender', () => {
         kind: 'video',
         path: '/tmp/episode.mp4',
       }),
-    ).resolves.toEqual({ fileId: 'document-31', messageId: 31, kind: 'document' });
+    ).resolves.toEqual({
+      fileId: 'document-31',
+      fileUniqueId: null,
+      messageId: 31,
+      kind: 'document',
+    });
 
     expect(sendVideo).toHaveBeenCalledTimes(2);
     expect(sendVideo.mock.calls.every((call) => call[2].message_thread_id === 4)).toBe(true);
@@ -171,5 +182,40 @@ describe('link-media Telegram sender', () => {
       sendCachedMedia(context({ replyWithVideo }), 'video', 'cached-id', undefined, 7),
     ).resolves.toBe(12);
     expect(replyWithVideo.mock.calls[1]?.[1].reply_parameters).toBeUndefined();
+  });
+
+  it('reuses a file_id across chats via sendCachedPreparedMediaToChat without InputFile', async () => {
+    const sendVideo = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Bad Request: message to be replied not found'))
+      .mockResolvedValueOnce({
+        message_id: 99,
+        video: { file_id: 'BAAC-reused', file_unique_id: 'uniq-99' },
+      });
+
+    await expect(
+      sendCachedPreparedMediaToChat({
+        api: api({ sendVideo, sendDocument: vi.fn() }),
+        chatId: -100777,
+        messageThreadId: 5,
+        replyToMessageId: 11,
+        kind: 'video',
+        fileId: 'BAAC-source',
+        caption: 'Blade Runner 2099 — Episodio 1',
+      }),
+    ).resolves.toEqual({
+      fileId: 'BAAC-reused',
+      fileUniqueId: 'uniq-99',
+      messageId: 99,
+      kind: 'video',
+    });
+    expect(sendVideo.mock.calls[0]?.[1]).toBe('BAAC-source');
+    expect(sendVideo.mock.calls[0]?.[2]).toMatchObject({
+      caption: 'Blade Runner 2099 — Episodio 1',
+      supports_streaming: true,
+      message_thread_id: 5,
+      reply_parameters: { message_id: 11 },
+    });
+    expect(sendVideo.mock.calls[1]?.[2].reply_parameters).toBeUndefined();
   });
 });

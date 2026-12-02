@@ -985,6 +985,7 @@ export class AnimeArchiveJobsRepo {
     await col.createIndex({ state: 1, finishedAt: -1 });
     await col.createIndex({ 'destination.chatId': 1, state: 1, createdAt: -1 });
     await col.createIndex({ source: 1, 'series.id': 1, createdAt: -1 });
+    await col.createIndex({ source: 1, 'series.id': 1, 'episodes.id': 1, updatedAt: -1 });
   }
 
   async create(
@@ -1063,6 +1064,96 @@ export class AnimeArchiveJobsRepo {
 
   async getByOfferId(offerId: string): Promise<AnimeArchiveJobDoc | null> {
     return this.col.findOne({ offerId });
+  }
+
+  /**
+   * Look up prior completed single-file Telegram deliveries for the same source episode so
+   * subsequent chats can share the already-uploaded Telegram file_id without re-downloading.
+   */
+  async findReusableEpisodeReceipts(input: {
+    source: AnimeArchiveSource;
+    seriesId: string;
+    episodeId: string;
+    limit?: number | undefined;
+  }): Promise<AnimeArchiveTelegramReceipt[]> {
+    const seriesIds = seriesIdCandidates(input.source, input.seriesId);
+    const episodeId = normalizeText(input.episodeId, 'episodeId', 256);
+    const limit = Math.min(10, clampLimit(input.limit ?? 3));
+    const docs = await this.col
+      .find({
+        source: input.source,
+        'series.id': seriesIds.length === 1 ? seriesIds[0] : { $in: seriesIds },
+        episodes: {
+          $elemMatch: {
+            id: episodeId,
+            status: 'done',
+            'receipt.fileId': { $type: 'string' },
+          },
+        },
+      })
+      .sort({ updatedAt: -1, id: 1 })
+      .limit(limit * 2)
+      .toArray();
+
+    const matches: Array<{ receipt: AnimeArchiveTelegramReceipt; completedAtMs: number }> = [];
+    const seenFileIds = new Set<string>();
+    for (const doc of docs) {
+      const ep = doc.episodes.find((entry) => entry.id === episodeId);
+      const receipt = ep?.receipt;
+      if (
+        ep?.status !== 'done' ||
+        !receipt?.fileId ||
+        (receipt.fileIds && receipt.fileIds.length > 1)
+      ) {
+        continue;
+      }
+      if (seenFileIds.has(receipt.fileId)) continue;
+      seenFileIds.add(receipt.fileId);
+      matches.push({
+        receipt,
+        completedAtMs: (ep.completedAt ?? ep.updatedAt ?? doc.updatedAt).getTime(),
+      });
+    }
+    return matches
+      .sort((a, b) => b.completedAtMs - a.completedAtMs)
+      .slice(0, limit)
+      .map((entry) => entry.receipt);
+  }
+
+  /** Return the subset of episode ids already archived somewhere on Telegram with a file_id. */
+  async findReusableSeriesEpisodeIds(input: {
+    source: AnimeArchiveSource;
+    seriesId: string;
+    episodeIds: readonly string[];
+  }): Promise<Set<string>> {
+    const wanted = new Set(input.episodeIds.map((id) => normalizeText(id, 'episodeId', 256)));
+    const reusable = new Set<string>();
+    if (wanted.size === 0) return reusable;
+    const seriesIds = seriesIdCandidates(input.source, input.seriesId);
+    const docs = await this.col
+      .find({
+        source: input.source,
+        'series.id': seriesIds.length === 1 ? seriesIds[0] : { $in: seriesIds },
+        'episodes.status': 'done',
+        'episodes.receipt.fileId': { $type: 'string' },
+      })
+      .sort({ updatedAt: -1, id: 1 })
+      .limit(20)
+      .toArray();
+    for (const doc of docs) {
+      for (const ep of doc.episodes) {
+        if (!wanted.has(ep.id) || reusable.has(ep.id)) continue;
+        if (
+          ep.status === 'done' &&
+          ep.receipt?.fileId &&
+          (!ep.receipt.fileIds || ep.receipt.fileIds.length <= 1)
+        ) {
+          reusable.add(ep.id);
+        }
+      }
+      if (reusable.size === wanted.size) break;
+    }
+    return reusable;
   }
 
   /** Active work visible to one actor in one Telegram scope; used only for natural references. */
@@ -2023,6 +2114,16 @@ function normalizeSeries(series: AnimeArchiveSeriesRef): AnimeArchiveSeriesRef {
     canonicalUrl: normalizeCanonicalUrl(series.canonicalUrl),
     title: normalizeText(series.title, 'series.title', 512),
   };
+}
+
+/** Match both numeric ids stored on jobs and URL path identifiers like `6467-super-cube`. */
+function seriesIdCandidates(source: AnimeArchiveSource, rawSeriesId: string): string[] {
+  const normalized = normalizeText(rawSeriesId, 'seriesId', 256);
+  if (source === 'animeunity') {
+    const match = /^(\d+)-/.exec(normalized);
+    if (match?.[1]) return [normalized, match[1]];
+  }
+  return [normalized];
 }
 
 function normalizeEpisode(episode: AnimeArchiveEpisodeRef): AnimeArchiveEpisodeRef {

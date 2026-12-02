@@ -63,6 +63,8 @@ const languageAliases: Readonly<Record<string, readonly string[]>> = {
   models: ['modelli'],
   quota: ['quote'],
   botinfo: ['infobot', 'status', 'info'],
+  paroliere: ['p'],
+  gif: ['g'],
 };
 
 /** English form to expose in Telegram's base command menu. */

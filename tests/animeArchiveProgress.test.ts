@@ -130,5 +130,27 @@ describe('AnimeArchiveProgressReporter', () => {
       );
     });
   });
-});
 
+  it('waits for an in-flight sendMessage to resolve before deleting it', async () => {
+    let resolveSend: ((value: { message_id: number }) => void) | undefined;
+    const sendMessage = vi.fn(
+      () =>
+        new Promise<{ message_id: number }>((resolve) => {
+          resolveSend = resolve;
+        }),
+    );
+    const deleteMessage = vi.fn().mockResolvedValue(true);
+    const reporter = new AnimeArchiveProgressReporter(
+      { sendMessage, editMessageText: vi.fn(), deleteMessage } as never,
+      job,
+    );
+
+    await reporter.start();
+    const deletePromise = reporter.delete();
+    expect(deleteMessage).not.toHaveBeenCalled();
+
+    resolveSend?.({ message_id: 777 });
+    await deletePromise;
+    expect(deleteMessage).toHaveBeenCalledWith(-100, 777);
+  });
+});

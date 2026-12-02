@@ -1,6 +1,7 @@
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createRequire } from 'node:module';
-import { access, readFile, readdir } from 'node:fs/promises';
+import { access, readFile, readdir, unlink } from 'node:fs/promises';
+import { join } from 'node:path';
 import { createConnection } from 'node:net';
 import { availableParallelism } from 'node:os';
 import type { XFrontendConfig } from './config.js';
@@ -787,6 +788,8 @@ async function terminateProfileBrowserTree(profileDir: string): Promise<void> {
   if (await anyProcessIdentityExists(survivors)) {
     throw new Error('Firefox dedicated-profile processes survived SIGKILL');
   }
+  await unlink(join(profileDir, 'lock')).catch(() => undefined);
+  await unlink(join(profileDir, '.parentlock')).catch(() => undefined);
 }
 
 export function profileBrowserTreePids(

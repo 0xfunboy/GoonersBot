@@ -65,7 +65,10 @@ export class ImageProgressReporter {
         void this.flush();
       }
     } catch (err) {
-      log.warn({ err, chatId: this.options.chatId }, 'failed to send initial image progress message');
+      log.warn(
+        { err, chatId: this.options.chatId },
+        'failed to send initial image progress message',
+      );
       this.disabled = true;
     }
   }
@@ -104,7 +107,10 @@ export class ImageProgressReporter {
       try {
         await this.options.api.deleteMessage(this.options.chatId, msgId);
       } catch (err) {
-        log.debug({ err, chatId: this.options.chatId, msgId }, 'failed to delete image progress message');
+        log.debug(
+          { err, chatId: this.options.chatId, msgId },
+          'failed to delete image progress message',
+        );
       }
     }
   }
@@ -131,7 +137,10 @@ export class ImageProgressReporter {
       });
       this.lastSentAt = Date.now();
     } catch (err) {
-      log.debug({ err, chatId: this.options.chatId, messageId: this.messageId }, 'failed to edit image progress message');
+      log.debug(
+        { err, chatId: this.options.chatId, messageId: this.messageId },
+        'failed to edit image progress message',
+      );
     } finally {
       this.flushing = false;
       if (this.pendingText !== undefined && !this.disabled && !this.timer) {

@@ -3,6 +3,8 @@ import { InputFile, type Api, type Context as GrammyContext } from 'grammy';
 import type { LinkMediaKind } from './types.js';
 import { childLogger } from '../../../utils/logger.js';
 
+export { isInvalidTelegramFileReference } from './telegramErrors.js';
+
 const log = childLogger('link-media-telegram');
 
 export interface VideoMeta {
@@ -181,8 +183,15 @@ async function sendDocumentWithReplyFallback(
 
 export interface SentTelegramMedia {
   fileId: string | null;
+  fileUniqueId?: string | null | undefined;
   messageId: number;
   kind: LinkMediaKind;
+}
+
+export interface SendCachedMediaToChatInput extends Omit<TelegramMediaDestination, 'filename'> {
+  kind: 'video' | 'document';
+  fileId: string;
+  caption?: string | undefined;
 }
 
 /** Upload a local file without depending on a live grammY update context. */
@@ -214,7 +223,12 @@ export async function sendPreparedMediaToChat(
         videoOpts,
         toGrammyAbortSignal(input.signal),
       );
-      return { fileId: sent.video?.file_id ?? null, messageId: sent.message_id, kind: 'video' };
+      return {
+        fileId: sent.video?.file_id ?? null,
+        fileUniqueId: sent.video?.file_unique_id ?? null,
+        messageId: sent.message_id,
+        kind: 'video',
+      };
     } catch (firstError) {
       if (!isMissingReplyTarget(firstError) && !isMediaUploadError(firstError)) throw firstError;
       log.debug({ err: firstError }, 'video upload failed; retrying without thumbnail');
@@ -227,7 +241,12 @@ export async function sendPreparedMediaToChat(
           withoutThumbnail,
           toGrammyAbortSignal(input.signal),
         );
-        return { fileId: sent.video?.file_id ?? null, messageId: sent.message_id, kind: 'video' };
+        return {
+          fileId: sent.video?.file_id ?? null,
+          fileUniqueId: sent.video?.file_unique_id ?? null,
+          messageId: sent.message_id,
+          kind: 'video',
+        };
       } catch (secondError) {
         if (!isMissingReplyTarget(secondError) && !isMediaUploadError(secondError))
           throw secondError;
@@ -239,6 +258,7 @@ export async function sendPreparedMediaToChat(
         const sent = await sendDocumentWithReplyFallback(input, input.path, filename, documentOpts);
         return {
           fileId: sent.document?.file_id ?? null,
+          fileUniqueId: sent.document?.file_unique_id ?? null,
           messageId: sent.message_id,
           kind: 'document',
         };
@@ -325,7 +345,55 @@ export async function sendPreparedMediaToChat(
     }
   }
   const sent = await sendDocumentWithReplyFallback(input, input.path, filename, opts);
-  return { fileId: sent.document?.file_id ?? null, messageId: sent.message_id, kind: 'document' };
+  return {
+    fileId: sent.document?.file_id ?? null,
+    fileUniqueId: sent.document?.file_unique_id ?? null,
+    messageId: sent.message_id,
+    kind: 'document',
+  };
+}
+
+/** Share an already-uploaded Telegram video/document to another chat by file_id without re-uploading bytes. */
+export async function sendCachedPreparedMediaToChat(
+  input: SendCachedMediaToChatInput,
+): Promise<SentTelegramMedia> {
+  const opts = sendOpts(input.caption, input.replyToMessageId, input.messageThreadId);
+  const signal = toGrammyAbortSignal(input.signal);
+  const sendWithReplyFallback = async <T>(
+    invoke: (options: typeof opts | ReturnType<typeof withoutReply<typeof opts>>) => Promise<T>,
+  ): Promise<T> => {
+    try {
+      return await invoke(opts);
+    } catch (err) {
+      if (!opts.reply_parameters || !isMissingReplyTarget(err)) throw err;
+      return invoke(withoutReply(opts));
+    }
+  };
+  if (input.kind === 'video') {
+    const sent = await sendWithReplyFallback((options) =>
+      input.api.sendVideo(
+        input.chatId,
+        input.fileId,
+        { ...options, supports_streaming: true },
+        signal,
+      ),
+    );
+    return {
+      fileId: sent.video?.file_id ?? input.fileId,
+      fileUniqueId: sent.video?.file_unique_id ?? null,
+      messageId: sent.message_id,
+      kind: 'video',
+    };
+  }
+  const sent = await sendWithReplyFallback((options) =>
+    input.api.sendDocument(input.chatId, input.fileId, options, signal),
+  );
+  return {
+    fileId: sent.document?.file_id ?? input.fileId,
+    fileUniqueId: sent.document?.file_unique_id ?? null,
+    messageId: sent.message_id,
+    kind: 'document',
+  };
 }
 
 /** Context wrapper retained for the synchronous generic link-media path. */

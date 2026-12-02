@@ -177,6 +177,9 @@ export interface CommandResponse {
   /** image to send (url or buffer) */
   imageUrl?: string | undefined;
   imageBuffer?: Buffer | undefined;
+  /** animation / GIF to send (url or buffer) */
+  animationUrl?: string | undefined;
+  animationBuffer?: Buffer | undefined;
   /** Telegram spoiler overlay; set only for explicitly NSFW generated images. */
   imageSpoiler?: boolean | undefined;
   /** audio (TTS) to send */
@@ -198,6 +201,8 @@ export interface CommandResponse {
   deleteOriginCommand?: boolean | undefined;
   /** if set, the sent message self-destructs after this many ms (ephemeral prompts like /tos) */
   ephemeralMs?: number | undefined;
+  /** Optional callback invoked right after the response is dispatched to Telegram (or if dispatch fails). */
+  afterSend?: (() => void) | undefined;
   /** Non-text provider usage produced by a command, consumed by dispatch accounting only. */
   usage?: {
     imageCalls?: number;
@@ -213,6 +218,8 @@ export interface LocalizedResponse {
   imageUrl?: string | undefined;
   imageBuffer?: Buffer | undefined;
   imageSpoiler?: boolean | undefined;
+  animationUrl?: string | undefined;
+  animationBuffer?: Buffer | undefined;
   audioBuffer?: Buffer | undefined;
   videoBuffer?: Buffer | undefined;
   videoSpoiler?: boolean | undefined;

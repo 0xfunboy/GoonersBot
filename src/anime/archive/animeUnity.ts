@@ -19,10 +19,10 @@ import {
   type ResolvedAnimeMedia,
 } from './types.js';
 
-export const ANIMEUNITY_ORIGIN = 'https://www.animeunity.so';
-export const ANIMEUNITY_PAGE_HOSTS = ['animeunity.so'] as const;
-export const ANIMEUNITY_PLAYER_HOSTS = ['vixcloud.co'] as const;
-export const ANIMEUNITY_MEDIA_HOSTS = ['vixcloud.co', 'vix-content.net'] as const;
+export const ANIMEUNITY_ORIGIN = 'https://animeunity.cx';
+export const ANIMEUNITY_PAGE_HOSTS = ['animeunity.cx', 'animeunity.co', 'animeunity.so'] as const;
+export const ANIMEUNITY_PLAYER_HOSTS = ['vixcloud.co', 'vixcloud.cc'] as const;
+export const ANIMEUNITY_MEDIA_HOSTS = ['vixcloud.co', 'vixcloud.cc', 'vix-content.net'] as const;
 
 const ANIMEUNITY_PATH = /^\/anime\/([a-z0-9][a-z0-9_-]*)(?:\/(\d+))?\/?$/i;
 
@@ -65,13 +65,20 @@ export function classifyAnimeUnityUrl(rawUrl: string | URL): AnimeUrlClassificat
   };
 }
 
-/** Parse the structured attributes rendered by AnimeUnity's `video-player` Vue island. */
+/** Parse series metadata and episodes from either Inertia `data-page` (`animeunity.cx`) or legacy `<video-player>`. */
 export function parseAnimeUnityPage(
   html: string,
   pageUrl: string | URL,
 ): AnimeArchiveSeries | null {
   const classification = classifyAnimeUnityUrl(pageUrl);
   if (!classification) return null;
+
+  const inertiaProps = parseInertiaProps(html);
+  const inertiaAnime = isRecord(inertiaProps?.['anime']) ? inertiaProps['anime'] : null;
+  if (inertiaAnime) {
+    return buildAnimeUnitySeriesFromInertia(inertiaAnime, inertiaProps ?? {}, classification);
+  }
+
   const $ = cheerio.load(html);
   const player = $('video-player').first();
   const anime = parseJsonRecord(player.attr('anime'));
@@ -95,18 +102,13 @@ export function parseAnimeUnityPage(
     slug,
     title,
     classification.canonicalSeriesUrl,
+    classification.episodeId,
   );
   const declaredCount = asNonNegativeInteger(anime['episodes_count']);
   const episodeCount = declaredCount && declaredCount > 0 ? declaredCount : episodes.length;
   const description = asString(anime['plot']);
   const coverUrl = asHttpUrl(asString(anime['imageurl']), classification.canonicalSeriesUrl);
-  const genres = Array.isArray(anime['genres'])
-    ? uniqueStrings(
-        anime['genres'].map((genre) =>
-          isRecord(genre) ? asString(genre['name']) : asString(genre),
-        ),
-      )
-    : [];
+  const genres = extractNamedList(anime['genres']);
 
   return {
     source: 'animeunity',
@@ -139,13 +141,97 @@ export function parseAnimeUnityPage(
   };
 }
 
-/** Parse the bounded records embedded by AnimeUnity's public `/archivio?title=…` page. */
+function buildAnimeUnitySeriesFromInertia(
+  anime: RecordLike,
+  props: RecordLike,
+  classification: AnimeUrlClassification,
+): AnimeArchiveSeries | null {
+  const sourceId = asString(anime['id']);
+  const title =
+    asString(anime['title']) ??
+    asString(anime['title_it']) ??
+    asString(anime['title_eng']) ??
+    asString(anime['title_ja']);
+  if (!sourceId || !title) return null;
+
+  const slug = asString(anime['slug']) ?? classification.slug;
+  const aliases = uniqueStrings([
+    title,
+    asString(anime['title_it']),
+    asString(anime['title_eng']),
+    asString(anime['title_ja']),
+    slug.replace(/-/g, ' '),
+  ]);
+  const loadedList =
+    isRecord(props['loadedEpisodes']) && Array.isArray(props['loadedEpisodes']['episodes'])
+      ? props['loadedEpisodes']['episodes']
+      : [];
+  const rawEpisodes = isRecord(props['episode']) ? [props['episode'], ...loadedList] : loadedList;
+  const episodes = parseAnimeUnityEpisodes(
+    rawEpisodes,
+    sourceId,
+    slug,
+    title,
+    classification.canonicalSeriesUrl,
+    classification.episodeId,
+  );
+  const declaredCount =
+    asPositiveInteger(anime['total_episodes']) ??
+    asNonNegativeInteger(anime['episodes_count']) ??
+    (isRecord(props['loadedEpisodes'])
+      ? asPositiveInteger(props['loadedEpisodes']['total'])
+      : undefined);
+  const episodeCount = declaredCount && declaredCount > 0 ? declaredCount : episodes.length;
+  const images = isRecord(anime['images']) ? anime['images'] : null;
+  const coverUrl = asHttpUrl(
+    (images && (asString(images['poster']) ?? asString(images['cover']))) ??
+      asString(anime['imageurl']),
+    classification.canonicalSeriesUrl,
+  );
+  const studios = extractNamedList(anime['studios']);
+  const studio = studios.length > 0 ? studios.join(', ') : asString(anime['studio']);
+  const year = asString(anime['year']) ?? asString(anime['date']);
+  const variants = Array.isArray(anime['variants']) ? anime['variants'] : [];
+  const firstAiring = variants.find((v) => isRecord(v) && asString(v['airing_day']));
+  const releaseWeekday = isRecord(firstAiring) ? asString(firstAiring['airing_day']) : undefined;
+
+  return {
+    source: 'animeunity',
+    sourceId,
+    slug,
+    title,
+    aliases,
+    canonicalUrl: classification.canonicalSeriesUrl,
+    ...(coverUrl ? { coverUrl } : {}),
+    ...(asString(anime['plot']) ? { description: asString(anime['plot']) } : {}),
+    status: animeUnityStatus(anime['default_status'] ?? anime['status']),
+    genres: extractNamedList(anime['genres']),
+    ...(episodeCount > 0 ? { episodeCount } : {}),
+    episodes,
+    ...(releaseWeekday ? { releaseWeekday } : {}),
+    ...(year ? { year } : {}),
+    ...(asString(anime['season']) ? { season: asString(anime['season']) } : {}),
+    ...(studio ? { studio } : {}),
+    ...(asFiniteNumber(anime['score']) !== undefined
+      ? { score: asFiniteNumber(anime['score']) }
+      : {}),
+    externalIds: {
+      ...(asPositiveInteger(anime['anilist_id']) !== undefined
+        ? { anilist: asPositiveInteger(anime['anilist_id']) }
+        : {}),
+      ...(asPositiveInteger(anime['mal_id']) !== undefined
+        ? { mal: asPositiveInteger(anime['mal_id']) }
+        : {}),
+    },
+  };
+}
+
+/** Parse bounded results from `/api/search`, Inertia `Archive` page, or legacy `<archivio>`. */
 export function parseAnimeUnitySearchResults(
-  html: string,
+  htmlOrJson: string,
   limit: number,
 ): AnimeArchiveSearchResult[] {
-  const $ = cheerio.load(html);
-  const rawRecords = parseJsonArray($('archivio[records]').first().attr('records'));
+  const rawRecords = extractSearchRecords(htmlOrJson);
   const boundedLimit = Math.min(10, Math.max(1, Math.trunc(limit) || 1));
   const results: AnimeArchiveSearchResult[] = [];
   const seen = new Set<string>();
@@ -155,24 +241,28 @@ export function parseAnimeUnitySearchResults(
     const id = asPositiveInteger(entry['id']);
     const slug = asString(entry['slug']);
     const title =
-      asString(entry['title']) ?? asString(entry['title_eng']) ?? asString(entry['title_it']);
+      asString(entry['title']) ??
+      asString(entry['title_it']) ??
+      asString(entry['title_eng']) ??
+      asString(entry['title_ja']);
     if (!id || !slug || !title) continue;
     const classification = classifyAnimeUnityUrl(`${ANIMEUNITY_ORIGIN}/anime/${id}-${slug}`);
     if (!classification || classification.kind !== 'series' || seen.has(classification.seriesId)) {
       continue;
     }
     seen.add(classification.seriesId);
-    const coverUrl = asHttpUrl(asString(entry['imageurl']), classification.canonicalUrl);
+    const images = isRecord(entry['images']) ? entry['images'] : null;
+    const coverUrl = asHttpUrl(
+      (images && (asString(images['poster']) ?? asString(images['cover']))) ??
+        asString(entry['imageurl']),
+      classification.canonicalUrl,
+    );
     const episodeCount =
+      asNonNegativeInteger(entry['total_episodes']) ??
       asNonNegativeInteger(entry['real_episodes_count']) ??
       asNonNegativeInteger(entry['episodes_count']);
-    const genres = Array.isArray(entry['genres'])
-      ? uniqueStrings(
-          entry['genres'].map((genre) =>
-            isRecord(genre) ? asString(genre['name']) : asString(genre),
-          ),
-        )
-      : [];
+    const genres = extractNamedList(entry['genres']);
+    const year = asString(entry['year']) ?? asString(entry['date']);
     results.push({
       source: 'animeunity',
       sourceId: String(id),
@@ -180,15 +270,33 @@ export function parseAnimeUnitySearchResults(
       title,
       canonicalUrl: classification.canonicalUrl,
       ...(coverUrl ? { coverUrl } : {}),
-      status: animeUnityStatus(entry['status']),
+      status: animeUnityStatus(entry['default_status'] ?? entry['status']),
       genres,
       ...(episodeCount !== undefined ? { episodeCount } : {}),
-      ...(asString(entry['date']) ? { year: asString(entry['date']) } : {}),
+      ...(year ? { year } : {}),
     });
     if (results.length >= boundedLimit) break;
   }
 
   return results;
+}
+
+function extractSearchRecords(raw: string): unknown[] {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    const json = parseJsonRecord(trimmed);
+    if (json && Array.isArray(json['data'])) return json['data'];
+    const arr = parseJsonArray(trimmed);
+    if (arr.length > 0) return arr;
+  }
+  const inertia = parseInertiaProps(raw);
+  if (inertia) {
+    const animes = isRecord(inertia['animes']) ? inertia['animes'] : null;
+    if (animes && Array.isArray(animes['data'])) return animes['data'];
+    if (Array.isArray(inertia['data'])) return inertia['data'];
+  }
+  const $ = cheerio.load(raw);
+  return parseJsonArray($('archivio[records]').first().attr('records'));
 }
 
 /** Parse direct download plus bounded VixCloud playlist/server fallbacks. */
@@ -200,6 +308,17 @@ export function parseVixCloudPlayer(html: string, playerUrl: string | URL): Pars
   const masterParams = new Map<string, string>();
   for (const key of ['token', 'expires', 'asn']) {
     const value = extractObjectString(masterBlock, key);
+    if (value) masterParams.set(key, value);
+  }
+  const canPlayFhdParam = player.searchParams.get('canPlayFHD');
+  if (
+    (canPlayFhdParam !== null && canPlayFhdParam !== '0' && canPlayFhdParam !== 'false') ||
+    /window\.canPlayFHD\s*=\s*true\b/i.test(html)
+  ) {
+    masterParams.set('h', '1');
+  }
+  for (const key of ['scz', 'lang']) {
+    const value = player.searchParams.get(key);
     if (value) masterParams.set(key, value);
   }
 
@@ -277,12 +396,13 @@ export class AnimeUnityAdapter implements AnimeSourceAdapter {
     const normalized = query.trim().replace(/\s+/g, ' ');
     if (normalized.length < 2) return [];
     const boundedLimit = Math.min(10, Math.max(1, Math.trunc(limit) || 1));
-    const url = new URL('/archivio', ANIMEUNITY_ORIGIN);
-    url.searchParams.set('title', normalized.slice(0, 120));
+    const url = new URL('/api/search', ANIMEUNITY_ORIGIN);
+    url.searchParams.set('q', normalized.slice(0, 120));
     const response = await this.http.fetchText(url, {
       allowedHosts: ANIMEUNITY_PAGE_HOSTS,
       signal,
-      allowedContentTypes: ['text/html', 'application/xhtml+xml'],
+      allowedContentTypes: ['application/json', 'text/html', 'application/xhtml+xml'],
+      headers: { accept: 'application/json,text/html' },
     });
     return parseAnimeUnitySearchResults(response.text, boundedLimit);
   }
@@ -299,6 +419,51 @@ export class AnimeUnityAdapter implements AnimeSourceAdapter {
         'source_layout_changed',
         'AnimeUnity series metadata is unavailable',
       );
+    }
+    const inertia = parseInertiaProps(response.text);
+    const loaded = isRecord(inertia?.['loadedEpisodes']) ? inertia['loadedEpisodes'] : null;
+    const total = loaded ? asPositiveInteger(loaded['total']) : undefined;
+    if (total && series.episodes.length > 0 && series.episodes.length < total) {
+      const origin = new URL(classification.canonicalSeriesUrl).origin;
+      const seenIds = new Set(series.episodes.map((ep) => ep.sourceId));
+      const allEpisodes = [...series.episodes];
+      const maxPages = 10;
+      for (let page = 1; page < maxPages && allEpisodes.length < total; page += 1) {
+        const startRange = allEpisodes.length + 1;
+        const endRange = Math.min(total, startRange + 119);
+        const pageUrl = new URL(
+          `/api/anime/${encodeURIComponent(series.sourceId)}/episodes`,
+          origin,
+        );
+        pageUrl.searchParams.set('start_range', String(startRange));
+        pageUrl.searchParams.set('end_range', String(endRange));
+        const res = await this.http
+          .fetchText(pageUrl, {
+            allowedHosts: ANIMEUNITY_PAGE_HOSTS,
+            signal,
+            allowedContentTypes: ['application/json'],
+            headers: { accept: 'application/json' },
+          })
+          .catch(() => null);
+        if (!res) break;
+        const json = parseJsonRecord(res.text);
+        const pageRaw = Array.isArray(json?.['episodes']) ? json['episodes'] : [];
+        const parsedPage = parseAnimeUnityEpisodes(
+          pageRaw,
+          series.sourceId,
+          series.slug,
+          series.title,
+          classification.canonicalSeriesUrl,
+        );
+        if (parsedPage.length === 0) break;
+        for (const ep of parsedPage) {
+          if (!seenIds.has(ep.sourceId)) {
+            seenIds.add(ep.sourceId);
+            allEpisodes.push(ep);
+          }
+        }
+      }
+      series.episodes = allEpisodes.sort(compareAnimeEpisodes);
     }
     return series;
   }
@@ -348,18 +513,37 @@ export class AnimeUnityAdapter implements AnimeSourceAdapter {
       );
     }
 
-    // This endpoint is deliberately called for every resolution. Its signed result is ephemeral.
-    const endpoint = new URL(
-      `/embed-url/${encodeURIComponent(episode.sourceId)}`,
-      ANIMEUNITY_ORIGIN,
-    );
-    const embedResponse = await this.http.fetchText(endpoint, {
-      allowedHosts: ANIMEUNITY_PAGE_HOSTS,
-      signal,
-      referer: classification.canonicalUrl,
-      headers: { 'x-requested-with': 'XMLHttpRequest', accept: 'application/json,text/plain' },
-    });
-    const embedUrl = extractEmbedUrl(embedResponse.text);
+    // Modern animeunity.cx Inertia pages deliver props.embedUrl directly on the episode page.
+    let embedUrl: string | null = null;
+    try {
+      const episodeResponse = await this.http.fetchText(classification.canonicalUrl, {
+        allowedHosts: ANIMEUNITY_PAGE_HOSTS,
+        signal,
+      });
+      const props = parseInertiaProps(episodeResponse.text);
+      const rawEmbed = asString(props?.['embedUrl']) ?? asString(props?.['embed_url']);
+      if (rawEmbed) {
+        embedUrl = findUrlValue(decodeHtmlEntities(rawEmbed));
+      }
+    } catch {
+      // Fall back to the legacy /embed-url endpoint below if the episode page request fails.
+    }
+
+    if (!embedUrl) {
+      // Legacy fallback endpoint for older Vue-backed mirrors/fixtures.
+      const endpoint = new URL(
+        `/embed-url/${encodeURIComponent(episode.sourceId)}`,
+        ANIMEUNITY_ORIGIN,
+      );
+      const embedResponse = await this.http.fetchText(endpoint, {
+        allowedHosts: ANIMEUNITY_PAGE_HOSTS,
+        signal,
+        referer: classification.canonicalUrl,
+        headers: { 'x-requested-with': 'XMLHttpRequest', accept: 'application/json,text/plain' },
+      });
+      embedUrl = extractEmbedUrl(embedResponse.text);
+    }
+
     if (!embedUrl) {
       throw new AnimeArchiveError('media_unavailable', 'AnimeUnity did not return an embed URL');
     }
@@ -388,15 +572,39 @@ function parseAnimeUnityEpisodes(
   seriesSlug: string,
   seriesTitle: string,
   canonicalSeriesUrl: string,
+  preferredVideoId?: string,
 ): AnimeArchiveEpisode[] {
   const episodes: AnimeArchiveEpisode[] = [];
   const seen = new Set<string>();
   for (const entry of raw) {
     if (!isRecord(entry)) continue;
-    if (Number(entry['hidden']) === 1 || Number(entry['public']) === 0) continue;
-    const sourceId = asString(entry['id']);
     const number = asString(entry['number']);
-    if (!sourceId || !/^\d+$/.test(sourceId) || !number || seen.has(sourceId)) continue;
+    if (!number) continue;
+
+    let sourceId: string | undefined;
+    if (Array.isArray(entry['videos'])) {
+      const visibleVideos = entry['videos'].filter(
+        (v): v is RecordLike =>
+          isRecord(v) &&
+          v['is_hidden'] !== true &&
+          Number(v['is_hidden']) !== 1 &&
+          Boolean(asString(v['id'])),
+      );
+      const exactVideo = preferredVideoId
+        ? visibleVideos.find((v) => asString(v['id']) === preferredVideoId)
+        : undefined;
+      const originalSub = visibleVideos.find((v) => {
+        const lang = asString(v['language'])?.toLowerCase();
+        return lang !== undefined && lang !== 'ita';
+      });
+      const chosen = exactVideo ?? originalSub ?? visibleVideos[0];
+      sourceId = chosen ? asString(chosen['id']) : undefined;
+    } else {
+      if (Number(entry['hidden']) === 1 || Number(entry['public']) === 0) continue;
+      sourceId = asString(entry['id']);
+    }
+
+    if (!sourceId || !/^\d+$/.test(sourceId) || seen.has(sourceId)) continue;
     seen.add(sourceId);
     const releasedAt = parseRemoteDate(entry['created_at'] ?? entry['updated_at']);
     episodes.push({
@@ -597,6 +805,31 @@ function asHttpUrl(value: string | undefined, base: string): string | undefined 
   } catch {
     return undefined;
   }
+}
+
+function decodeHtmlEntities(value: string): string {
+  return value
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#039;/g, "'")
+    .replace(/&#39;/g, "'");
+}
+
+function parseInertiaProps(html: string): RecordLike | null {
+  const match = /data-page=(?:"([^"]+)"|'([^']+)')/i.exec(html);
+  const raw = match?.[1] ?? match?.[2];
+  if (!raw) return null;
+  const page = parseJsonRecord(decodeHtmlEntities(raw));
+  return isRecord(page?.['props']) ? page['props'] : null;
+}
+
+function extractNamedList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return uniqueStrings(
+    value.map((entry) => (isRecord(entry) ? asString(entry['name']) : asString(entry))),
+  );
 }
 
 function parseRemoteDate(value: unknown): Date | undefined {

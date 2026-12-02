@@ -24,6 +24,9 @@ import {
   createConversationContract,
   guardConversationalPromises,
 } from '../src/companion/expression/index.js';
+import { buildGeneratorSystem } from '../src/prompts/generator.js';
+import { buildModeSection, formatModeInstruction } from '../src/prompts/index.js';
+import { compactSocialLine, shouldUseDirectCortexReply } from '../src/services/reply.js';
 
 const emptyPlan = (over: Partial<ReplyPlan> = {}): ReplyPlan => ({
   replyIntent: 'roast_user',
@@ -1024,5 +1027,107 @@ describe('StyleEngine', () => {
     });
     expect(style.variants.length).toBeGreaterThanOrEqual(1);
     expect(style.variants.length).toBeLessThanOrEqual(2);
+  });
+});
+
+describe('Mode prompt framing and stale-motif ranking', () => {
+  it('strips duplicated leading mode name and instructs variation across turns', () => {
+    expect(formatModeInstruction('profeta', 'profeta. Parla per enigmi brevi.')).toBe(
+      'Parla per enigmi brevi.',
+    );
+    expect(buildModeSection('profeta', 'profeta. Parla per enigmi brevi.')).not.toContain(
+      'profeta. Parla',
+    );
+    const system = buildGeneratorSystem({
+      botUsername: 'GooNeuroBot',
+      chatName: 'test',
+      language: 'italian',
+      modeName: 'profeta',
+      modeDescription: 'profeta. Parla per enigmi brevi.',
+      nsfwEnabled: false,
+    });
+    expect(system).toContain('- Current mode "profeta": Parla per enigmi brevi.');
+    expect(system).toContain('NOT mandatory checkboxes on every turn');
+  });
+
+  it('penalizes candidates that reuse single-word fatigued motifs from forbiddenReferences', () => {
+    const ranker = new ResponseRanker();
+    const ranked = ranker.rank(
+      [
+        'Il corvo guarda il fumo salire sopra la tastiera rotta.',
+        'La tastiera si è arresa prima ancora che aprissi il terminale.',
+      ],
+      {
+        recent: [],
+        plan: emptyPlan({
+          replyIntent: 'answer_question',
+          action: 'answer',
+          valueTarget: 'truth',
+          roastBudget: 'light',
+          forbiddenReferences: ['corvo', 'fumo'],
+        }),
+        memories: [],
+        maxChars: 420,
+      },
+    );
+    expect(ranked[0]?.index).toBe(1);
+  });
+});
+
+describe('Short social compaction and direct Cortex reply gating', () => {
+  it('compacts multi-sentence replies at sentence boundaries without mid-sentence ellipsis', () => {
+    expect(compactSocialLine('Perfetto. Ci sto. Vediamo domani come va.', 25)).toBe(
+      'Perfetto. Ci sto.',
+    );
+    expect(
+      compactSocialLine(
+        'Minchia, sembrava un monologo di Warhammer 40k scritto da uno che si è scolato tre litri di vinaccio. Comunque tranquillo che appena arrivano i Portatori della Parola ti sistemiamo noi il braccio col fil di ferro.',
+        69,
+      ),
+    ).toBe(
+      'Minchia, sembrava un monologo di Warhammer 40k scritto da uno che si è scolato tre litri di vinaccio.',
+    );
+  });
+
+  it('never cuts a single complete sentence mid-clause with ellipsis when maxChars is tight', () => {
+    const line =
+      'Ma che cazzo scrivi, sembri uscito da un rave di servitori della peste dopo tre giorni di intossicazione da prometeo.';
+    expect(compactSocialLine(line, 65)).toBe(line);
+  });
+
+  it('rejects overlong direct Cortex replies on short-social plans while allowing concise or banter plans', () => {
+    const longReply =
+      'Minchia, sembrava un monologo di Warhammer 40k scritto da uno che si è scolato tre litri di vinaccio. Comunque tranquillo che appena arrivano i Portatori della Parola ti sistemiamo noi il braccio col fil di ferro.';
+    expect(
+      shouldUseDirectCortexReply({
+        directReply: longReply,
+        hasExternalContextToSynthesize: false,
+        guardAllowed: true,
+        violatesSocialFloor: false,
+        isRefusal: false,
+        plan: { action: 'react_short', maxChars: 69 },
+      }),
+    ).toBe(false);
+    expect(
+      shouldUseDirectCortexReply({
+        directReply:
+          'Ma che cazzo scrivi, sembri uscito da un rave di servitori della peste dopo tre giorni di intossicazione da prometeo.',
+        hasExternalContextToSynthesize: false,
+        guardAllowed: true,
+        violatesSocialFloor: false,
+        isRefusal: false,
+        plan: { action: 'react_short', maxChars: 65 },
+      }),
+    ).toBe(true);
+    expect(
+      shouldUseDirectCortexReply({
+        directReply: longReply,
+        hasExternalContextToSynthesize: false,
+        guardAllowed: true,
+        violatesSocialFloor: false,
+        isRefusal: false,
+        plan: { action: 'banter_only', maxChars: 260 },
+      }),
+    ).toBe(true);
   });
 });

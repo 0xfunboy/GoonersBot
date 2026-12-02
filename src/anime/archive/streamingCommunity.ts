@@ -1,8 +1,5 @@
 import { isStreamingCommunityHost } from '../../providers/media/linkMedia/hosts.js';
-import {
-  SafeAnimeArchiveHttpClient,
-  type AnimeArchiveHttpClient,
-} from './http.js';
+import { SafeAnimeArchiveHttpClient, type AnimeArchiveHttpClient } from './http.js';
 import {
   AnimeArchiveError,
   type AnimeArchiveEpisode,
@@ -14,14 +11,20 @@ import {
   type ResolvedAnimeMedia,
 } from './types.js';
 
-export const STREAMINGCOMMUNITY_DEFAULT_ORIGIN = 'https://streamingcommunityz.shiksha';
+export const STREAMINGCOMMUNITY_DEFAULT_ORIGIN = 'https://streamingcommunityz.mov';
 export const STREAMINGCOMMUNITY_PAGE_HOSTS = [
   'streamingcommunity',
+  'streamingcommunityz.mov',
   'streamingcommunityz.shiksha',
   'vixcloud.co',
+  'vixcloud.cc',
   'vix-content.net',
 ] as const;
-export const STREAMINGCOMMUNITY_MEDIA_HOSTS = ['vixcloud.co', 'vix-content.net'] as const;
+export const STREAMINGCOMMUNITY_MEDIA_HOSTS = [
+  'vixcloud.co',
+  'vixcloud.cc',
+  'vix-content.net',
+] as const;
 
 function decodeHtmlEntities(str: string): string {
   return str
@@ -42,21 +45,27 @@ export function classifyStreamingCommunityUrl(rawUrl: string | URL): AnimeUrlCla
   }
   if (!isStreamingCommunityHost(url.hostname)) return null;
 
-  const match =
-    /^(?:\/([a-z]{2}))?\/(?:titles\/(?:(\d+)[^/?#]*)|watch\/(\d+)|iframe\/(\d+))/i.exec(
-      url.pathname,
-    );
+  const match = /^(?:\/([a-z]{2}))?\/(?:titles\/(?:(\d+)[^/?#]*)|watch\/(\d+)|iframe\/(\d+))/i.exec(
+    url.pathname,
+  );
   if (!match) return null;
 
   const titleId = match[2] || match[3] || match[4];
   if (!titleId) return null;
 
+  const locale = (match[1] || 'it').toLowerCase();
   const slugMatch = /\/titles\/\d+-([^/?#]+)/i.exec(url.pathname);
   const slug = slugMatch?.[1] || titleId;
+  const seasonMatch = /\/titles\/\d+[^/?#]*\/season-(\d+)/i.exec(url.pathname);
+  const seasonNum = seasonMatch?.[1];
 
   const epParam = url.searchParams.get('e') || url.searchParams.get('episode_id');
-  const canonicalSeriesUrl = `https://${url.host}/it/watch/${titleId}`;
-  const canonicalUrl = epParam ? `${canonicalSeriesUrl}?e=${epParam}` : canonicalSeriesUrl;
+  const watchSeriesUrl = `https://${url.host}/${locale}/watch/${titleId}`;
+  const canonicalSeriesUrl =
+    !epParam && seasonNum
+      ? `https://${url.host}/${locale}/titles/${titleId}-${slug}/season-${seasonNum}`
+      : watchSeriesUrl;
+  const canonicalUrl = epParam ? `${watchSeriesUrl}?e=${epParam}` : canonicalSeriesUrl;
 
   return {
     source: 'streamingcommunity',
@@ -79,15 +88,21 @@ export class StreamingCommunityAdapter implements AnimeSourceAdapter {
   }
 
   async getSeries(url: string | URL, signal?: AbortSignal): Promise<AnimeArchiveSeries> {
-    const classification = this.classify(url);
+    const inputUrl = new URL(url instanceof URL ? url.toString() : url);
+    const classification = this.classify(inputUrl);
     if (!classification) {
       throw new AnimeArchiveError('unsupported_url', 'invalid StreamingCommunity URL');
     }
-    const host = new URL(classification.canonicalUrl).host;
+    const parsedCanonical = new URL(classification.canonicalUrl);
+    const host = parsedCanonical.host;
     const titleId = classification.seriesId;
+    const localeMatch = /^\/([a-z]{2})\//i.exec(inputUrl.pathname);
+    const locale = localeMatch?.[1]?.toLowerCase() ?? 'it';
+    const seasonMatch = /\/season-(\d+)/i.exec(inputUrl.pathname);
+    const requestedSeason = seasonMatch?.[1];
 
     // 1. Fetch the watch page to get Inertia data-page
-    const watchUrl = `https://${host}/it/watch/${titleId}`;
+    const watchUrl = `https://${host}/${locale}/watch/${titleId}`;
     const pageResponse = await this.http.fetchText(watchUrl, {
       allowedHosts: STREAMINGCOMMUNITY_PAGE_HOSTS,
       signal,
@@ -129,7 +144,7 @@ export class StreamingCommunityAdapter implements AnimeSourceAdapter {
     };
     try {
       pageData = JSON.parse(decodeHtmlEntities(dataPageMatch[1]));
-    } catch (err) {
+    } catch {
       throw new AnimeArchiveError(
         'source_layout_changed',
         'failed to parse StreamingCommunity data-page JSON',
@@ -188,7 +203,10 @@ export class StreamingCommunityAdapter implements AnimeSourceAdapter {
     }
 
     // TV show: fetch titles page to get loadedSeason episodes
-    const titlesUrl = `https://${host}/it/titles/${titleId}-${slug}`;
+    const seriesCanonicalUrl = classification.canonicalSeriesUrl;
+    const titlesUrl = requestedSeason
+      ? `https://${host}/${locale}/titles/${titleId}-${slug}/season-${requestedSeason}`
+      : `https://${host}/${locale}/titles/${titleId}-${slug}`;
     let episodes: AnimeArchiveEpisode[] = [];
     try {
       const titlesRes = await this.http.fetchText(titlesUrl, {
@@ -196,8 +214,7 @@ export class StreamingCommunityAdapter implements AnimeSourceAdapter {
         signal,
       });
       const titlesMatch =
-        /data-page="([^"]+)"/i.exec(titlesRes.text) ||
-        /data-page='([^']+)'/i.exec(titlesRes.text);
+        /data-page="([^"]+)"/i.exec(titlesRes.text) || /data-page='([^']+)'/i.exec(titlesRes.text);
       if (titlesMatch?.[1]) {
         const titlesData = JSON.parse(decodeHtmlEntities(titlesMatch[1])) as {
           props?: {
@@ -216,9 +233,7 @@ export class StreamingCommunityAdapter implements AnimeSourceAdapter {
         const epList = titlesData.props?.loadedSeason?.episodes ?? [];
         episodes = epList.map((ep, idx) => {
           const epNum = ep.number ?? ep.n ?? idx + 1;
-          const epName = ep.name
-            ? decodeHtmlEntities(String(ep.name).trim())
-            : `Episodio ${epNum}`;
+          const epName = ep.name ? decodeHtmlEntities(String(ep.name).trim()) : `Episodio ${epNum}`;
           return {
             source: 'streamingcommunity',
             sourceId: String(ep.id ?? idx + 1),
@@ -228,8 +243,8 @@ export class StreamingCommunityAdapter implements AnimeSourceAdapter {
             number: String(epNum),
             order: Number(epNum) || idx + 1,
             title: epName,
-            canonicalUrl: `https://${host}/it/watch/${titleId}?e=${ep.id ?? idx + 1}`,
-            canonicalSeriesUrl: `https://${host}/it/watch/${titleId}`,
+            canonicalUrl: `https://${host}/${locale}/watch/${titleId}?e=${ep.id ?? idx + 1}`,
+            canonicalSeriesUrl: seriesCanonicalUrl,
           };
         });
       }
@@ -240,9 +255,7 @@ export class StreamingCommunityAdapter implements AnimeSourceAdapter {
     if (episodes.length === 0 && pageData.props?.episode) {
       const ep = pageData.props.episode;
       const epNum = ep.number ?? ep.n ?? 1;
-      const epName = ep.name
-        ? decodeHtmlEntities(String(ep.name).trim())
-        : `Episodio ${epNum}`;
+      const epName = ep.name ? decodeHtmlEntities(String(ep.name).trim()) : `Episodio ${epNum}`;
       episodes = [
         {
           source: 'streamingcommunity',
@@ -253,8 +266,8 @@ export class StreamingCommunityAdapter implements AnimeSourceAdapter {
           number: String(epNum),
           order: Number(epNum) || 1,
           title: epName,
-          canonicalUrl: `https://${host}/it/watch/${titleId}?e=${ep.id ?? 1}`,
-          canonicalSeriesUrl: `https://${host}/it/watch/${titleId}`,
+          canonicalUrl: `https://${host}/${locale}/watch/${titleId}?e=${ep.id ?? 1}`,
+          canonicalSeriesUrl: seriesCanonicalUrl,
         },
       ];
     }
@@ -265,7 +278,7 @@ export class StreamingCommunityAdapter implements AnimeSourceAdapter {
       slug,
       title: titleName,
       aliases: [titleName, slug.replace(/-/g, ' ')],
-      canonicalUrl: `https://${host}/it/watch/${titleId}`,
+      canonicalUrl: seriesCanonicalUrl,
       description: plot,
       status: 'ongoing',
       genres: [],
@@ -282,14 +295,16 @@ export class StreamingCommunityAdapter implements AnimeSourceAdapter {
     const series = await this.getSeries(url, signal);
     if (classification?.episodeId) {
       const match = series.episodes.find(
-        (ep) =>
-          ep.sourceId === classification.episodeId || ep.number === classification.episodeId,
+        (ep) => ep.sourceId === classification.episodeId || ep.number === classification.episodeId,
       );
       if (match) return match;
     }
     const first = series.episodes[0];
     if (!first) {
-      throw new AnimeArchiveError('episode_not_found', 'no episodes found for StreamingCommunity series');
+      throw new AnimeArchiveError(
+        'episode_not_found',
+        'no episodes found for StreamingCommunity series',
+      );
     }
     return first;
   }
@@ -306,17 +321,21 @@ export class StreamingCommunityAdapter implements AnimeSourceAdapter {
     episode: AnimeArchiveEpisode,
     signal?: AbortSignal,
   ): Promise<ResolvedAnimeMedia> {
-    let host = 'streamingcommunityz.shiksha';
+    let host = new URL(STREAMINGCOMMUNITY_DEFAULT_ORIGIN).host;
+    let locale = 'it';
     try {
-      host = new URL(episode.canonicalUrl).host;
+      const parsed = new URL(episode.canonicalUrl);
+      host = parsed.host;
+      const localeMatch = /^\/([a-z]{2})\//i.exec(parsed.pathname);
+      if (localeMatch?.[1]) locale = localeMatch[1].toLowerCase();
     } catch {
       // fallback
     }
 
     const isMovie = episode.sourceId === episode.seriesId;
     const iframeUrl = isMovie
-      ? `https://${host}/it/iframe/${episode.seriesId}`
-      : `https://${host}/it/iframe/${episode.seriesId}?episode_id=${episode.sourceId}&next_episode=1`;
+      ? `https://${host}/${locale}/iframe/${episode.seriesId}`
+      : `https://${host}/${locale}/iframe/${episode.seriesId}?episode_id=${episode.sourceId}&next_episode=1`;
 
     // 1. Fetch iframe page to get VixCloud iframe embed URL
     const iframeResponse = await this.http.fetchText(iframeUrl, {
@@ -372,14 +391,31 @@ export class StreamingCommunityAdapter implements AnimeSourceAdapter {
 
     const playlistBase = urlMatch[1].replace(/\\\//g, '/');
     const playlistUrl = new URL(playlistBase);
+    let embedUrlObj: URL | undefined;
+    try {
+      embedUrlObj = new URL(vixEmbedUrl);
+    } catch {
+      // ignore
+    }
+
     for (const [k, v] of Object.entries(params)) {
       if (v) playlistUrl.searchParams.set(k, v);
     }
 
-    // Force highest quality 1080p FHD, scz token, and Italian language
-    playlistUrl.searchParams.set('h', '1');
-    playlistUrl.searchParams.set('scz', '1');
-    playlistUrl.searchParams.set('lang', 'it');
+    // VixCloud tokens bind `h=1` to FHD authorization; forcing it when canPlayFHD=false yields 403.
+    const allowFhd =
+      (embedUrlObj?.searchParams.has('canPlayFHD') &&
+        embedUrlObj.searchParams.get('canPlayFHD') !== '0' &&
+        embedUrlObj.searchParams.get('canPlayFHD') !== 'false') ||
+      /window\.canPlayFHD\s*=\s*true\b/i.test(vixResponse.text);
+    if (allowFhd) {
+      playlistUrl.searchParams.set('h', '1');
+    }
+    if (embedUrlObj?.searchParams.has('scz')) {
+      playlistUrl.searchParams.set('scz', '1');
+    }
+    const lang = embedUrlObj?.searchParams.get('lang') || 'it';
+    playlistUrl.searchParams.set('lang', lang);
 
     const masterPlaylistUrl = playlistUrl.toString();
 
@@ -387,14 +423,13 @@ export class StreamingCommunityAdapter implements AnimeSourceAdapter {
       /\/(?:embed|playlist)\/(\d+)/i.exec(vixEmbedUrl) ||
       /\/(?:embed|playlist)\/(\d+)/i.exec(playlistBase);
     const vixId = vixIdMatch ? vixIdMatch[1] : '';
-    const refererHeader = vixId
-      ? `https://vixcloud.co/embed/${vixId}`
-      : 'https://vixcloud.co/';
+    const refererOrigin = embedUrlObj?.origin || 'https://vixcloud.cc';
+    const refererHeader = vixId ? `${refererOrigin}/embed/${vixId}` : `${refererOrigin}/`;
 
     const candidate: AnimeMediaCandidate = {
       url: masterPlaylistUrl,
       kind: 'stream',
-      label: 'StreamingCommunity FHD 1080p',
+      label: allowFhd ? 'StreamingCommunity FHD 1080p' : 'StreamingCommunity HD',
       mimeType: 'application/x-mpegurl',
       requestHeaders: {
         referer: refererHeader,
@@ -457,7 +492,7 @@ export class StreamingCommunityAdapter implements AnimeSourceAdapter {
           canonicalUrl: `${STREAMINGCOMMUNITY_DEFAULT_ORIGIN}/it/watch/${id}`,
           status: isMovie ? ('completed' as const) : ('ongoing' as const),
           genres: [],
-          episodeCount: isMovie ? 1 : item.seasons_count ?? 1,
+          episodeCount: isMovie ? 1 : (item.seasons_count ?? 1),
           year: item.last_air_date ? String(item.last_air_date).slice(0, 4) : undefined,
         };
       });

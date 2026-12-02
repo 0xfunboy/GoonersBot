@@ -112,6 +112,24 @@ describe('anime archive confirmation UI', () => {
     });
     expect(
       archiveResultResponse({
+        status: 'confirmation_required',
+        offer: { id: 'ao_cached_series' },
+        keyboard,
+        series: {
+          title: 'Blade Runner 2099',
+          source: 'streamingcommunity',
+          episodes: [{ number: '1' }, { number: '2' }],
+        },
+        reusableCount: 2,
+      } as never),
+    ).toMatchObject({
+      rawText: expect.stringMatching(
+        /già pronti su Telegram.*senza riscaricare né consumare quota/s,
+      ),
+      keyboard,
+    });
+    expect(
+      archiveResultResponse({
         status: 'queued',
         created: true,
         job: {

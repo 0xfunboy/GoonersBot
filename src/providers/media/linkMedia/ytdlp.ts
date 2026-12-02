@@ -346,10 +346,11 @@ export async function buildYtdlpDownloadArgs(
     'mp4',
     '--max-filesize',
     String(Math.floor(cfg.maxDownloadBytes)),
-    // Skip VODs longer than the cap. Unknown-duration/live streams fail closed here and can use the
-    // separately SSRF-guarded snapshot path below.
+    // Skip VODs longer than the cap or active live streams. Streams with unknown duration upfront
+    // (such as Instagram Reels or unauthenticated media) are admitted here, with duration/size
+    // caps enforced via probeVideo after download.
     '--match-filter',
-    `duration<=${cfg.maxDurationSeconds}`,
+    `!is_live & duration<=?${cfg.maxDurationSeconds}`,
     '--write-info-json',
     '--print-to-file',
     'after_move:filepath',

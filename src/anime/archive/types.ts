@@ -1,8 +1,4 @@
-export const ANIME_ARCHIVE_SOURCES = [
-  'animeunity',
-  'hentaisaturn',
-  'streamingcommunity',
-] as const;
+export const ANIME_ARCHIVE_SOURCES = ['animeunity', 'hentaisaturn', 'streamingcommunity'] as const;
 
 export type AnimeArchiveSource = (typeof ANIME_ARCHIVE_SOURCES)[number];
 

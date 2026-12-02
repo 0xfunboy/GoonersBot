@@ -84,7 +84,8 @@ export class CompanionTaskProgressReporter {
       this.throttleTimer = undefined;
     }
     const finalStatus =
-      statusText || (isItalian(this.options.language) ? '✅ Elaborazione completata!' : '✅ Completed!');
+      statusText ||
+      (isItalian(this.options.language) ? '✅ Elaborazione completata!' : '✅ Completed!');
     this.pendingText = finalStatus;
     await this.flush();
     this.disabled = true;
@@ -135,7 +136,8 @@ export class CompanionTaskProgressReporter {
   }
 
   private async flush(): Promise<void> {
-    if (this.flushing || this.disabled || this.pendingText === undefined || !this.options.messageId) return;
+    if (this.flushing || this.disabled || this.pendingText === undefined || !this.options.messageId)
+      return;
     this.flushing = true;
     try {
       while (!this.disabled && this.pendingText !== undefined && this.options.messageId) {

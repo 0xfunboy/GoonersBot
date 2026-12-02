@@ -1,6 +1,6 @@
 import type { CommandSpec } from '../types.js';
 import { startCommand, stopCommand, resetCommand } from './lifecycle.js';
-import { modeCommand, addmodeCommand, deletemodeCommand } from './modes.js';
+import { modeCommand, addmodeCommand, deletemodeCommand, modedescCommand } from './modes.js';
 import {
   introduceCommand,
   setfactCommand,
@@ -35,6 +35,8 @@ import { animeCommand, followCommand, followingCommand, unfollowCommand } from '
 import { adminCommand, adminsCommand, idCommand, unadminCommand } from './identity.js';
 import { delCommand } from './del.js';
 import { hallOfFameCommand } from './hallOfFame.js';
+import { paroliereCommand } from './paroliere.js';
+import { gifCommand } from './gif.js';
 import { registerCommandCatalog } from './aliases.js';
 
 /** All command handlers (original parity + voice/traduci extras). */
@@ -46,6 +48,7 @@ export const commandHandlers: CommandSpec[] = [
   modeCommand,
   addmodeCommand,
   deletemodeCommand,
+  modedescCommand,
   introduceCommand,
   setfactCommand,
   factsCommand,
@@ -95,6 +98,8 @@ export const commandHandlers: CommandSpec[] = [
   followCommand,
   unfollowCommand,
   followingCommand,
+  paroliereCommand,
+  gifCommand,
 ];
 
 // Validate the complete command/alias surface once, then publish the same catalog to /help.

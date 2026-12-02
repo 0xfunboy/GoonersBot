@@ -1,8 +1,7 @@
 import { fetchText } from '../http.js';
 import type { ExtractedMediaItem, ExtractedMediaPost, LinkExtractor } from '../types.js';
 
-export const STREAMING_COMMUNITY_HOST_REGEX =
-  /(?:^|\.)streamingcommunity[a-z0-9-]*\.[a-z]{2,}$/i;
+export const STREAMING_COMMUNITY_HOST_REGEX = /(?:^|\.)streamingcommunity[a-z0-9-]*\.[a-z]{2,}$/i;
 
 function decodeHtmlEntities(str: string): string {
   return str
@@ -18,10 +17,9 @@ export function normalizeStreamingCommunityUrl(url: URL): URL | null {
   const host = url.hostname.toLowerCase();
   if (!STREAMING_COMMUNITY_HOST_REGEX.test(host)) return null;
 
-  const match =
-    /^(?:\/([a-z]{2}))?\/(?:titles\/(?:(\d+)[^/?#]*)|watch\/(\d+)|iframe\/(\d+))/i.exec(
-      url.pathname,
-    );
+  const match = /^(?:\/([a-z]{2}))?\/(?:titles\/(?:(\d+)[^/?#]*)|watch\/(\d+)|iframe\/(\d+))/i.exec(
+    url.pathname,
+  );
   if (!match) return null;
 
   const locale = match[1] || 'it';
@@ -184,7 +182,12 @@ export const streamingCommunityExtractor: LinkExtractor = {
       if (value) playlistUrl.searchParams.set(key, value);
     }
 
-    if (embedUrlObj?.searchParams.has('canPlayFHD')) {
+    const allowFhd =
+      (embedUrlObj?.searchParams.has('canPlayFHD') &&
+        embedUrlObj.searchParams.get('canPlayFHD') !== '0' &&
+        embedUrlObj.searchParams.get('canPlayFHD') !== 'false') ||
+      /window\.canPlayFHD\s*=\s*true\b/i.test(vixHtml);
+    if (allowFhd) {
       playlistUrl.searchParams.set('h', '1');
     }
     if (embedUrlObj?.searchParams.has('scz')) {
@@ -199,7 +202,8 @@ export const streamingCommunityExtractor: LinkExtractor = {
       /\/(?:embed|playlist)\/(\d+)/i.exec(vixEmbedUrl) ||
       /\/(?:embed|playlist)\/(\d+)/i.exec(playlistBase);
     const vixId = vixIdMatch ? vixIdMatch[1] : '';
-    const refererHeader = vixId ? `https://vixcloud.co/embed/${vixId}` : 'https://vixcloud.co/';
+    const refererOrigin = embedUrlObj?.origin || 'https://vixcloud.cc';
+    const refererHeader = vixId ? `${refererOrigin}/embed/${vixId}` : `${refererOrigin}/`;
 
     const item: ExtractedMediaItem = {
       kind: 'video',
@@ -224,4 +228,3 @@ export const streamingCommunityExtractor: LinkExtractor = {
     };
   },
 };
-

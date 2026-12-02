@@ -69,6 +69,7 @@ export const YTDLP_VIDEO_HOSTS = [
   'imgur.com',
   // StreamingCommunity HLS video hosts
   'vixcloud.co',
+  'vixcloud.cc',
   'vix-content.net',
 ] as const;
 
@@ -131,8 +132,7 @@ export function normalizeHost(value: string | URL): string {
   return domainToASCII(raw).toLowerCase();
 }
 
-export const STREAMING_COMMUNITY_HOST_REGEX =
-  /(?:^|\.)streamingcommunity[a-z0-9-]*\.[a-z]{2,}$/i;
+export const STREAMING_COMMUNITY_HOST_REGEX = /(?:^|\.)streamingcommunity[a-z0-9-]*\.[a-z]{2,}$/i;
 
 export function isStreamingCommunityHost(host: string | URL): boolean {
   const normalized = normalizeHost(host);

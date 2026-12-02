@@ -8,7 +8,20 @@ export interface ModeView {
   description: string;
   isActive: boolean;
   nsfw: boolean;
+  isBuiltin?: boolean;
+  createdByHandle?: string | null;
+  createdAt?: Date;
+  updatedByHandle?: string | null;
+  updatedAt?: Date | null;
+  activatedByHandle?: string | null;
+  activatedAt?: Date | null;
 }
+
+const stripModeDecorator = (value: string): string =>
+  value
+    .replace(/^[^\p{L}\p{N}]+/u, '')
+    .trim()
+    .toLowerCase();
 
 export class ModesRepo {
   private readonly col: Collection<ModeDoc>;
@@ -53,12 +66,39 @@ export class ModesRepo {
       description: doc.description,
       isActive: doc.isActive,
       nsfw: doc.nsfw ?? false,
+      isBuiltin: doc.isBuiltin ?? false,
+      createdByHandle: doc.createdByHandle ?? null,
+      createdAt: doc.createdAt,
+      updatedByHandle: doc.updatedByHandle ?? null,
+      updatedAt: doc.updatedAt ?? null,
+      activatedByHandle: doc.activatedByHandle ?? null,
+      activatedAt: doc.activatedAt ?? null,
     };
   }
 
   async list(chatId: number): Promise<ModeView[]> {
     const docs = await this.col.find({ chatId }).sort({ createdAt: 1 }).toArray();
     return docs.map((d) => this.toView(d));
+  }
+
+  /** Match a chat mode by name (exact, emoji-stripped, prefix, then substring). */
+  async findByName(chatId: number, query: string): Promise<ModeView | null> {
+    const normalized = stripModeDecorator(query);
+    if (!normalized) return null;
+    const rawLower = query.trim().toLowerCase();
+    const docs = await this.col.find({ chatId }).sort({ createdAt: 1 }).toArray();
+    const exact = docs.find(
+      (d) => d.name.trim().toLowerCase() === rawLower || stripModeDecorator(d.name) === normalized,
+    );
+    if (exact) return this.toView(exact);
+    const prefix = docs.find(
+      (d) =>
+        d.name.trim().toLowerCase().startsWith(rawLower) ||
+        stripModeDecorator(d.name).startsWith(normalized),
+    );
+    if (prefix) return this.toView(prefix);
+    const partial = docs.find((d) => d.name.toLowerCase().includes(rawLower));
+    return partial ? this.toView(partial) : null;
   }
 
   /** Active mode, or the first mode as fallback (mirrors original behaviour). */
@@ -78,12 +118,18 @@ export class ModesRepo {
     return doc?.name ?? null;
   }
 
-  async setActive(chatId: number, modeId: string): Promise<boolean> {
+  async setActive(chatId: number, modeId: string, activatedByHandle?: string): Promise<boolean> {
     if (!ObjectId.isValid(modeId)) return false;
     await this.col.updateMany({ chatId }, { $set: { isActive: false } });
     const res = await this.col.updateOne(
       { chatId, _id: new ObjectId(modeId) },
-      { $set: { isActive: true } },
+      {
+        $set: {
+          isActive: true,
+          activatedAt: new Date(),
+          ...(activatedByHandle !== undefined ? { activatedByHandle } : {}),
+        },
+      },
     );
     return res.matchedCount > 0;
   }
@@ -117,6 +163,29 @@ export class ModesRepo {
       createdAt: new Date(),
     });
     return true;
+  }
+
+  /** Update a custom (non-builtin) mode's instructions and optional NSFW flag. */
+  async updateDescription(
+    chatId: number,
+    modeId: string,
+    description: string,
+    nsfw?: boolean,
+    updatedByHandle?: string,
+  ): Promise<boolean> {
+    if (!ObjectId.isValid(modeId)) return false;
+    const res = await this.col.updateOne(
+      { chatId, _id: new ObjectId(modeId), isBuiltin: false },
+      {
+        $set: {
+          description,
+          updatedAt: new Date(),
+          ...(nsfw !== undefined ? { nsfw } : {}),
+          ...(updatedByHandle !== undefined ? { updatedByHandle } : {}),
+        },
+      },
+    );
+    return res.matchedCount > 0;
   }
 
   /** Remove all custom modes added by a user (for data wipe). */

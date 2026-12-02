@@ -50,6 +50,7 @@ import type { CompanionMemoryService } from '../companion/memory/service.js';
 import { learnedRecipeContext } from '../companion/learning/index.js';
 import { renderedPageReadiness } from '../search/renderedPage.js';
 import { providerObservation } from '../companion/capabilities/dispatch.js';
+import { formatModeInstruction } from '../prompts/index.js';
 import {
   createConversationContract,
   conversationContractPrompt,
@@ -366,18 +367,48 @@ function imageAspectRatioFromTool(value: string | undefined): '16:9' | '9:16' | 
     : undefined;
 }
 
-function compactSocialLine(text: string, maxChars: number): string {
+/**
+ * Compact an overlong short-social reply at complete sentence boundaries only.
+ * Never truncates mid-sentence or appends a trailing ellipsis.
+ */
+export function compactSocialLine(text: string, maxChars: number): string {
   const clean = text.replace(/\s+/g, ' ').trim();
   if (clean.length <= maxChars) return clean;
-  const sentences = clean.match(/.*?[.!?](?:\s|$)/g) ?? [];
-  const first = sentences[0]?.trim();
-  if (first && first.length <= maxChars) return first;
-  const slice = clean.slice(0, Math.max(20, maxChars - 1));
-  const boundary = Math.max(slice.lastIndexOf(','), slice.lastIndexOf(';'), slice.lastIndexOf(' '));
-  const clipped = (
-    boundary >= Math.floor(maxChars * 0.55) ? slice.slice(0, boundary) : slice
-  ).trim();
-  return `${clipped}…`;
+  const sentences = (clean.match(/.*?(?:[.!?…]+(?=\s|$)|$)/g) ?? [])
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const first = sentences[0];
+  if (!first) return clean;
+  if (first.length > maxChars) return first;
+  let kept = first;
+  for (const next of sentences.slice(1)) {
+    if (kept.length + 1 + next.length > maxChars) break;
+    kept = `${kept} ${next}`;
+  }
+  return kept;
+}
+
+/**
+ * Decide whether Cortex's pre-generated conversationalReply may bypass ResponseGenerator.
+ * Rejects overlong replies when the planner downgraded the turn to a short social micro-action.
+ */
+export function shouldUseDirectCortexReply(params: {
+  directReply: string | undefined;
+  hasExternalContextToSynthesize: boolean;
+  guardAllowed: boolean;
+  violatesSocialFloor: boolean;
+  isRefusal: boolean;
+  plan: Pick<ReplyPlan, 'action' | 'maxChars'>;
+}): boolean {
+  const text = params.directReply?.trim();
+  if (!text || params.hasExternalContextToSynthesize) return false;
+  if (!params.guardAllowed || params.violatesSocialFloor || params.isRefusal) return false;
+  const shortSocialTurn =
+    params.plan.action === 'acknowledge' ||
+    params.plan.action === 'react_short' ||
+    params.plan.action === 'disagree_briefly';
+  if (shortSocialTurn && text.length > Math.max(params.plan.maxChars, 140)) return false;
+  return true;
 }
 
 function recentHumanMessageLengths(history: StoredMessage[]): number[] {
@@ -514,7 +545,11 @@ export interface ReplyContext {
   /** Only a bot operator may persist a new global capability. */
   allowCapabilityInstall?: boolean | undefined;
   /** Live image generation progress callback for chat status messages. */
-  onImageProgress?: (update: { prompt: string; percent: number; stage?: string }) => void | Promise<void>;
+  onImageProgress?: (update: {
+    prompt: string;
+    percent: number;
+    stage?: string;
+  }) => void | Promise<void>;
 }
 
 export interface ReplyOutcome {
@@ -994,9 +1029,10 @@ export class ReplyService {
     // decision, so passive turns use their deterministic counterparts and retain the full
     // memory/style/generation pipeline below.
     const passiveFastPath = Boolean(ctx.passive);
-    const scene = (passiveFastPath || this.config.brain.cortex.enabled)
-      ? this.sceneAnalyzer.heuristic(sceneInput)
-      : await this.sceneAnalyzer.analyze(sceneInput);
+    const scene =
+      passiveFastPath || this.config.brain.cortex.enabled
+        ? this.sceneAnalyzer.heuristic(sceneInput)
+        : await this.sceneAnalyzer.analyze(sceneInput);
     const sceneForcesNsfw = Boolean(
       scene.userIntent === 'dangerous_request' && ctx.allowRefusalFallback && ctx.nsfwModel,
     );
@@ -1234,6 +1270,10 @@ export class ReplyService {
         ...this.styleEngine.bannedOpenings(ctx.recentBotReplies),
         ...this.styleEngine.recurringTics(ctx.recentBotReplies),
       ];
+      const fatiguedConcepts = [
+        ...this.styleEngine.fatiguedConcepts(ctx.recentBotReplies),
+        ...this.styleEngine.fatiguedMotifs(ctx.recentBotReplies, ctx.message.messageText),
+      ];
       return this.planner.plan({
         scene,
         evaluation,
@@ -1245,7 +1285,7 @@ export class ReplyService {
         recentHumanMessageLengths: recentHumanMessageLengths(history),
         passive: Boolean(ctx.passive),
         recentNegativeFeedback,
-        fatiguedConcepts: this.styleEngine.fatiguedConcepts(ctx.recentBotReplies),
+        fatiguedConcepts,
         ...(standingState.ceiling ? { standingRoastCeiling: standingState.ceiling } : {}),
       });
     };
@@ -1315,24 +1355,7 @@ export class ReplyService {
       return out;
     };
     if (!evaluation.shouldAct) {
-      const bannedOpenings = [
-        ...this.styleEngine.bannedOpenings(ctx.recentBotReplies),
-        ...this.styleEngine.recurringTics(ctx.recentBotReplies),
-      ];
-      const plan = this.planner.plan({
-        scene,
-        evaluation,
-        retrievedMemories: [],
-        bannedOpenings,
-        currentHandle: ctx.person.userHandle,
-        maxLines: this.config.env.MAX_REPLY_LINES,
-        maxChars: this.config.env.MAX_REPLY_CHARS,
-        recentHumanMessageLengths: recentHumanMessageLengths(history),
-        passive: Boolean(ctx.passive),
-        recentNegativeFeedback,
-        fatiguedConcepts: this.styleEngine.fatiguedConcepts(ctx.recentBotReplies),
-        ...(standingState.ceiling ? { standingRoastCeiling: standingState.ceiling } : {}),
-      });
+      const plan = makeImmediatePlan();
       return {
         text: '',
         suppressed: true,
@@ -1525,10 +1548,7 @@ export class ReplyService {
             ...(coordinated.imageProfile ? { imageProfile: coordinated.imageProfile } : {}),
             ...(coordinated.imageAspectRatio
               ? {
-                  imageAspectRatio: coordinated.imageAspectRatio as
-                    | '16:9'
-                    | '9:16'
-                    | '1:1',
+                  imageAspectRatio: coordinated.imageAspectRatio as '16:9' | '9:16' | '1:1',
                 }
               : {}),
             ...(coordinated.videoBuffer ? { videoBuffer: coordinated.videoBuffer } : {}),
@@ -1638,24 +1658,7 @@ export class ReplyService {
 
     const wantsMusic = wants('music', 'music') || evaluation.action === 'download_music';
     if (wantsMusic) {
-      const bannedOpenings = [
-        ...this.styleEngine.bannedOpenings(ctx.recentBotReplies),
-        ...this.styleEngine.recurringTics(ctx.recentBotReplies),
-      ];
-      const plan = this.planner.plan({
-        scene,
-        evaluation,
-        retrievedMemories: [],
-        bannedOpenings,
-        currentHandle: ctx.person.userHandle,
-        maxLines: this.config.env.MAX_REPLY_LINES,
-        maxChars: this.config.env.MAX_REPLY_CHARS,
-        recentHumanMessageLengths: recentHumanMessageLengths(history),
-        passive: Boolean(ctx.passive),
-        recentNegativeFeedback,
-        fatiguedConcepts: this.styleEngine.fatiguedConcepts(ctx.recentBotReplies),
-        ...(standingState.ceiling ? { standingRoastCeiling: standingState.ceiling } : {}),
-      });
+      const plan = makeImmediatePlan();
       const query = cortexDecision
         ? (callFor('music')?.query ?? '').trim()
         : usableMusicQuery(evaluation.musicQuery, ctx.message.messageText, ctx.botUsername);
@@ -2133,8 +2136,14 @@ export class ReplyService {
     const rawEpisodeArg =
       callFor('anime_archive')?.args?.['episode'] ??
       callFor('anime_knowledge')?.args?.['episode'] ??
-      (ctx.message.messageText ? parseNaturalAnimeRequest(ctx.message.messageText).episode : undefined);
-    const animeArchiveLookup = animeArchiveLookupFromAnswer(animeIntent, animeAnswer, rawEpisodeArg);
+      (ctx.message.messageText
+        ? parseNaturalAnimeRequest(ctx.message.messageText).episode
+        : undefined);
+    const animeArchiveLookup = animeArchiveLookupFromAnswer(
+      animeIntent,
+      animeAnswer,
+      rawEpisodeArg,
+    );
     const news = wants('news', 'news')
       ? await this.newsContext(ctx, history, retrieved, scene)
       : { sources: [] };
@@ -2245,7 +2254,7 @@ export class ReplyService {
     const conversationContract = createConversationContract({
       language: ctx.language,
       role: 'answer',
-      tone: ctx.modeDescription.slice(0, 500),
+      tone: formatModeInstruction(ctx.modeName, ctx.modeDescription).slice(0, 500),
       socialContract: `Role: ${understanding.socialPosture.socialRole}; humor is optional, roast budget: ${understanding.socialPosture.roastBudget}. Practical requests must receive useful work even when phrased rudely.`,
       roastCeiling: { none: 0, light: 0.25, medium: 0.5, heavy: 1 }[
         understanding.socialPosture.roastBudget
@@ -2267,24 +2276,7 @@ export class ReplyService {
     // 3. plan first, style second. Social policy must constrain personality, never the reverse.
     // Previously a raw Cortex "banter" label could sample venomous/surreal style before the planner
     // corrected the turn to a short acknowledgement; that contradiction leaked into generation.
-    const bannedOpenings = [
-      ...this.styleEngine.bannedOpenings(ctx.recentBotReplies),
-      ...this.styleEngine.recurringTics(ctx.recentBotReplies),
-    ];
-    const plan = this.planner.plan({
-      scene,
-      evaluation,
-      retrievedMemories: retrieved,
-      bannedOpenings,
-      currentHandle: ctx.person.userHandle,
-      maxLines: this.config.env.MAX_REPLY_LINES,
-      maxChars: this.config.env.MAX_REPLY_CHARS,
-      recentHumanMessageLengths: recentHumanMessageLengths(history),
-      passive: Boolean(ctx.passive),
-      recentNegativeFeedback,
-      fatiguedConcepts: this.styleEngine.fatiguedConcepts(ctx.recentBotReplies),
-      ...(standingState.ceiling ? { standingRoastCeiling: standingState.ceiling } : {}),
-    });
+    const plan = makeImmediatePlan(retrieved);
     const style = this.styleEngine.sample({
       modeName: ctx.modeName,
       modeDescription: ctx.modeDescription,
@@ -2342,12 +2334,16 @@ export class ReplyService {
       directCortexReply && !hasExternalContextToSynthesize
         ? this.guard.check(directCortexReply, ctx.recentBotReplies, plan, retrieved)
         : null;
-    const canUseDirectCortexReply = Boolean(
-      directCheck &&
-      (directCheck.allowed ?? true) &&
-      !violatesSocialFloor(directCortexReply!, plan.socialSignal) &&
-      !isRefusal(directCortexReply!),
-    );
+    const canUseDirectCortexReply = shouldUseDirectCortexReply({
+      directReply: directCortexReply,
+      hasExternalContextToSynthesize,
+      guardAllowed: Boolean(directCheck && (directCheck.allowed ?? true)),
+      violatesSocialFloor: directCortexReply
+        ? violatesSocialFloor(directCortexReply, plan.socialSignal)
+        : false,
+      isRefusal: directCortexReply ? isRefusal(directCortexReply) : false,
+      plan,
+    });
 
     let gen: Awaited<ReturnType<ResponseGenerator['generate']>> | undefined;
     let candidates: string[] = [];
@@ -2356,7 +2352,8 @@ export class ReplyService {
 
     if (canUseDirectCortexReply) {
       candidates = [directCortexReply!];
-      generationModelUsed = ctx.internalModel ?? ctx.model ?? null;
+      generationModelUsed =
+        ctx.internalModel ?? this.config.brain.cortex.model ?? ctx.model ?? null;
       log.debug(
         { chatId: ctx.context.chatId },
         'using validated direct cortex conversational reply without extra generation pass',
@@ -2666,11 +2663,14 @@ export class ReplyService {
       best.length > plan.maxChars
     ) {
       const originalLength = best.length;
-      best = compactSocialLine(best, plan.maxChars);
-      log.info(
-        { chatId: ctx.context.chatId, action: plan.action, originalLength, chars: best.length },
-        'overlong social reply compacted to chat-sized line',
-      );
+      const compacted = compactSocialLine(best, plan.maxChars);
+      if (compacted !== best) {
+        best = compacted;
+        log.info(
+          { chatId: ctx.context.chatId, action: plan.action, originalLength, chars: best.length },
+          'overlong social reply compacted to chat-sized line',
+        );
+      }
     }
 
     if (selfContext) {

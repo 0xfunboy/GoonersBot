@@ -2,7 +2,7 @@
 
 > GENERATED FILE — update `src/telegram/handlers/commands/helpCatalog.ts` or the command registry, then run `pnpm docs:commands`.
 
-Static commands: **56**. Capability Forge may install additional dynamic commands at runtime; use `/capabilities` for built-in readiness and installed recipes.
+Static commands: **59**. Capability Forge may install additional dynamic commands at runtime; use `/capabilities` for built-in readiness and installed recipes.
 
 Access model: `admin` means group administrator **or** bot admin; `bot admin` means either a bootstrap/root handle from `ADMIN_HANDLES` or a runtime grant persisted by immutable Telegram user ID; `learn admin` means bot admin or an immutable local-development admin ID. Except for `/start`, `/tos`/`/terms`, and `/help`, commands also pass through the approval gate.
 
@@ -77,12 +77,19 @@ Attiva/disattiva il rehost automatico dei link media supportati pubblicati in ch
 - **Accesso:** admin
 - **Alias registrati:** `/medialink`
 
-#### `/mode`
+#### `/mode [info|list|edit ...]`
 
-Apre la tastiera delle modalità disponibili e imposta il comportamento/persona della chat.
+Apre la tastiera delle modalità (admin) oppure mostra e modifica le istruzioni: /mode info [nome], /mode list, /mode edit <nome> | <istruzioni> (admin).
 
-- **Accesso:** admin
+- **Accesso:** utente/chat approvata
 - **Alias registrati:** `/modalita`
+
+#### `/modedesc [nome]`
+
+Mostra chi ha creato/modificato/attivato una modalità (attiva o per nome), quando e le sue istruzioni.
+
+- **Accesso:** utente/chat approvata
+- **Alias registrati:** —
 
 #### `/reset`
 
@@ -149,6 +156,13 @@ Mostra fino a 5 elementi di lore attiva più rilevanti per il gruppo.
 - **Accesso:** utente/chat approvata
 - **Alias registrati:** `/storia`
 
+#### `/paroliere [lettera|parola|indizio|top|stop]`
+
+Gioco del Paroliere: il banco AI sceglie una parola segreta, i giocatori indovinano lettere (+1 pt) o la parola intera per vincere le lettere mancanti. Con indizi Cortex e classifica.
+
+- **Accesso:** utente/chat approvata
+- **Alias registrati:** `/p`
+
 #### `/community`
 
 Mostra una sintesi privacy-safe della memoria sociale: copertura membri attivi, facet, running joke/norme e temi pubblici, senza score relazionali privati.
@@ -178,6 +192,13 @@ Genera un breve video text-to-video, lo prepara per Telegram e lo invia in chat.
 
 - **Accesso:** utente/chat approvata
 - **Alias registrati:** `/video`, `/genvideo`, `/generavideo`, `/vid`, `/clip`, `/animazione`, `/genclip`
+
+#### `/gif [ricerca|rotante|reverse|in risposta]`
+
+Cerca e invia GIF animate, crea GIF rotanti da immagini (gif rotante) o converte video in GIF.
+
+- **Accesso:** utente/chat approvata
+- **Alias registrati:** `/g`
 
 #### `/news`
 
@@ -485,12 +506,19 @@ Toggle automatic rehosting of supported media links posted in chat. Anime archiv
 - **Access:** admin
 - **Registered aliases:** `/medialink`
 
-#### `/mode`
+#### `/mode [info|list|edit ...]`
 
-Open the available-mode keyboard and select the chat behavior/persona.
+Open the mode picker (admin), inspect instructions with /mode info [name] or /mode list, or update a custom mode with /mode edit <name> | <instructions> (admin).
 
-- **Access:** admin
+- **Access:** approved user/chat
 - **Registered aliases:** `/modalita`
+
+#### `/modedesc [name]`
+
+Show who created/edited/activated a mode (active or by name), when it happened, and what is configured.
+
+- **Access:** approved user/chat
+- **Registered aliases:** —
 
 #### `/reset`
 
@@ -557,6 +585,13 @@ Show up to 5 top active group-lore items.
 - **Access:** approved user/chat
 - **Registered aliases:** `/storia`
 
+#### `/paroliere [letter|word|hint|top|stop]`
+
+Paroliere word puzzle game: AI hosts a secret word, players guess letters (+1 pt) or the full word to win remaining letters. Powered by Cortex clues and group leaderboard.
+
+- **Access:** approved user/chat
+- **Registered aliases:** `/p`
+
 #### `/community`
 
 Show a privacy-safe social-memory summary: active-member coverage, facets, running jokes/norms, and public themes, without private relationship scores.
@@ -586,6 +621,13 @@ Generate a short text-to-video clip, prepare it for Telegram, and send it to cha
 
 - **Access:** approved user/chat
 - **Registered aliases:** `/video`, `/genvideo`, `/generavideo`, `/vid`, `/clip`, `/animazione`, `/genclip`
+
+#### `/gif [search|spin|reverse|in reply]`
+
+Search and send animated GIFs, create spinning GIFs from images, or convert videos to GIFs.
+
+- **Access:** approved user/chat
+- **Registered aliases:** `/g`
 
 #### `/news`
 
@@ -893,12 +935,19 @@ Activa/desactiva la resubida automática de enlaces multimedia compatibles publi
 - **Acceso:** admin
 - **Alias registrados:** `/medialink`
 
-#### `/mode`
+#### `/mode [info|list|edit ...]`
 
-Abre el teclado de modos disponibles y selecciona el comportamiento/persona del chat.
+Abre el selector de modos (admin), muestra instrucciones con /mode info [nombre] o /mode list, o edita un modo con /mode edit <nombre> | <instrucciones> (admin).
 
-- **Acceso:** admin
+- **Acceso:** usuario/chat aprobado
 - **Alias registrados:** `/modalita`
+
+#### `/modedesc [nombre]`
+
+Muestra quién creó/editó/activó un modo (activo o por nombre), cuándo y sus instrucciones.
+
+- **Acceso:** usuario/chat aprobado
+- **Alias registrados:** —
 
 #### `/reset`
 
@@ -965,6 +1014,13 @@ Muestra hasta 5 elementos principales de lore activa del grupo.
 - **Acceso:** usuario/chat aprobado
 - **Alias registrados:** `/storia`
 
+#### `/paroliere [letra|palabra|pista|top|stop]`
+
+Juego de palabras Paroliere: la IA elige una palabra secreta, los jugadores adivinan letras (+1 pt) o la palabra completa para ganar letras restantes. Con pistas Cortex y clasificación.
+
+- **Acceso:** usuario/chat aprobado
+- **Alias registrados:** `/p`
+
 #### `/community`
 
 Muestra un resumen privacy-safe de la memoria social: cobertura de miembros activos, facets, bromas/normas y temas públicos, sin scores relacionales privados.
@@ -994,6 +1050,13 @@ Genera un vídeo corto text-to-video, lo prepara para Telegram y lo envía al ch
 
 - **Acceso:** usuario/chat aprobado
 - **Alias registrados:** `/video`, `/genvideo`, `/generavideo`, `/vid`, `/clip`, `/animazione`, `/genclip`
+
+#### `/gif [buscar|rotar|reverse|en respuesta]`
+
+Busca y envía GIFs animados, crea GIFs rotatorios desde imágenes o convierte videos a GIF.
+
+- **Acceso:** usuario/chat aprobado
+- **Alias registrados:** `/g`
 
 #### `/news`
 

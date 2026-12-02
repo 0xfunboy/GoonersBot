@@ -44,11 +44,7 @@ export const COMMAND_HELP: Readonly<Record<string, CommandHelpDefinition>> = {
   },
   del: {
     category: 'administration',
-    usage: l(
-      'reply + /del',
-      'reply + /del',
-      'respuesta + /del',
-    ),
+    usage: l('reply + /del', 'reply + /del', 'respuesta + /del'),
     description: l(
       'Admin only. Cancella il messaggio del bot a cui rispondi ed elimina il comando stesso per tenere pulita la chat.',
       'Admin only. Deletes the replied-to bot message and deletes the command itself to keep the chat clean.',
@@ -66,11 +62,15 @@ export const COMMAND_HELP: Readonly<Record<string, CommandHelpDefinition>> = {
   },
   mode: {
     category: 'chat',
-    usage: l('/mode', '/mode', '/mode'),
+    usage: l(
+      '/mode [info|list|edit ...]',
+      '/mode [info|list|edit ...]',
+      '/mode [info|list|edit ...]',
+    ),
     description: l(
-      'Apre la tastiera delle modalità disponibili e imposta il comportamento/persona della chat.',
-      'Open the available-mode keyboard and select the chat behavior/persona.',
-      'Abre el teclado de modos disponibles y selecciona el comportamiento/persona del chat.',
+      'Apre la tastiera delle modalità (admin) oppure mostra e modifica le istruzioni: /mode info [nome], /mode list, /mode edit <nome> | <istruzioni> (admin).',
+      'Open the mode picker (admin), inspect instructions with /mode info [name] or /mode list, or update a custom mode with /mode edit <name> | <instructions> (admin).',
+      'Abre el selector de modos (admin), muestra instrucciones con /mode info [nombre] o /mode list, o edita un modo con /mode edit <nombre> | <instrucciones> (admin).',
     ),
   },
   addmode: {
@@ -89,6 +89,15 @@ export const COMMAND_HELP: Readonly<Record<string, CommandHelpDefinition>> = {
       'Apre la tastiera delle modalità della chat che possono essere eliminate.',
       'Open the keyboard of chat modes that can be deleted.',
       'Abre el teclado de modos del chat que se pueden eliminar.',
+    ),
+  },
+  modedesc: {
+    category: 'chat',
+    usage: l('/modedesc [nome]', '/modedesc [name]', '/modedesc [nombre]'),
+    description: l(
+      'Mostra chi ha creato/modificato/attivato una modalità (attiva o per nome), quando e le sue istruzioni.',
+      'Show who created/edited/activated a mode (active or by name), when it happened, and what is configured.',
+      'Muestra quién creó/editó/activó un modo (activo o por nombre), cuándo y sus instrucciones.',
     ),
   },
   introduce: {
@@ -586,6 +595,32 @@ export const COMMAND_HELP: Readonly<Record<string, CommandHelpDefinition>> = {
       'Elenca tutte le serie seguite nella chat e, quando disponibile, l’ultimo episodio già notificato.',
       'List all series followed in the chat and, when available, the last episode already notified.',
       'Lista todas las series seguidas en el chat y, cuando está disponible, el último episodio ya notificado.',
+    ),
+  },
+  paroliere: {
+    category: 'memory',
+    usage: l(
+      '/paroliere [lettera|parola|indizio|top|stop]',
+      '/paroliere [letter|word|hint|top|stop]',
+      '/paroliere [letra|palabra|pista|top|stop]',
+    ),
+    description: l(
+      'Gioco del Paroliere: il banco AI sceglie una parola segreta, i giocatori indovinano lettere (+1 pt) o la parola intera per vincere le lettere mancanti. Con indizi Cortex e classifica.',
+      'Paroliere word puzzle game: AI hosts a secret word, players guess letters (+1 pt) or the full word to win remaining letters. Powered by Cortex clues and group leaderboard.',
+      'Juego de palabras Paroliere: la IA elige una palabra secreta, los jugadores adivinan letras (+1 pt) o la palabra completa para ganar letras restantes. Con pistas Cortex y clasificación.',
+    ),
+  },
+  gif: {
+    category: 'media',
+    usage: l(
+      '/gif [ricerca|rotante|reverse|in risposta]',
+      '/gif [search|spin|reverse|in reply]',
+      '/gif [buscar|rotar|reverse|en respuesta]',
+    ),
+    description: l(
+      'Cerca e invia GIF animate, crea GIF rotanti da immagini (gif rotante) o converte video in GIF.',
+      'Search and send animated GIFs, create spinning GIFs from images, or convert videos to GIFs.',
+      'Busca y envía GIFs animados, crea GIFs rotatorios desde imágenes o convierte videos a GIF.',
     ),
   },
 };

@@ -62,14 +62,11 @@ describe('CompanionTaskProgressReporter', () => {
   it('updates the progress message in-place on complete() without deletion', async () => {
     const editMessageText = vi.fn().mockResolvedValue(true);
 
-    const reporter = new CompanionTaskProgressReporter(
-      { editMessageText } as never,
-      {
-        chatId: 12345,
-        messageId: 888,
-        language: 'italian',
-      },
-    );
+    const reporter = new CompanionTaskProgressReporter({ editMessageText } as never, {
+      chatId: 12345,
+      messageId: 888,
+      language: 'italian',
+    });
 
     await reporter.update(10, 'Inizio...');
     expect(editMessageText).toHaveBeenCalledTimes(1);
@@ -86,13 +83,10 @@ describe('CompanionTaskProgressReporter', () => {
   it('updates the progress message in-place on fail() without deletion', async () => {
     const editMessageText = vi.fn().mockResolvedValue(true);
 
-    const reporter = new CompanionTaskProgressReporter(
-      { editMessageText } as never,
-      {
-        chatId: 54321,
-        messageId: 777,
-      },
-    );
+    const reporter = new CompanionTaskProgressReporter({ editMessageText } as never, {
+      chatId: 54321,
+      messageId: 777,
+    });
 
     await reporter.fail('Task cancelled');
     expect(editMessageText).toHaveBeenCalledWith(

@@ -28,11 +28,11 @@ const setChatMode: CallbackSpec = {
   action: SET_MODE_CALLBACK,
   permissions: ['admin', 'allowed_user', 'not_banned'],
   needsTermsAccepted: false,
-  async handle({ services, context, args }) {
+  async handle({ services, context, person, args }) {
     const modeId = args[0];
     if (!modeId) return null;
     const name = await services.modes.getNameById(context.chatId, modeId);
-    const ok = await services.modes.setActive(context.chatId, modeId);
+    const ok = await services.modes.setActive(context.chatId, modeId, person.userHandle);
     if (!ok || !name) return null;
     return { text: 'mode_set', vars: { mode_name: name } };
   },
@@ -152,14 +152,25 @@ const animeArchiveConfirmation: CallbackSpec = {
       confirmationMessageId: context.messageId ?? 0,
       isAdmin: services.isAnimeArchiveAdmin(person, context),
       quotaBypass: services.bypassesGroupPlan(person, context),
+      deferKick: true,
       signal: AbortSignal.timeout(20_000),
     });
     const resp = archiveConfirmationResponse(result);
-    if (result.status === 'queued' && !services.bypassesGroupPlan(person, context)) {
-      const mediaQuota = await services.quota.getMediaQuotaStatus(context.chatId).catch(() => null);
-      if (mediaQuota?.nearLimit && resp?.rawText) {
-        resp.rawText += `\n⚠️ Attenzione quota: Posso rehostare al massimo altri ${mediaQuota.remainingCount} video o ${mediaQuota.remainingMb}MB oggi prima del reset della quota Telegram API.`;
+    if (result.status === 'queued') {
+      const pendingCount = result.job.episodes.filter((ep) => ep.status !== 'done').length;
+      const allCached = (result.reusableCount ?? 0) >= pendingCount && pendingCount > 0;
+      if (!allCached && !services.bypassesGroupPlan(person, context)) {
+        const mediaQuota = await services.quota
+          .getMediaQuotaStatus(context.chatId)
+          .catch(() => null);
+        if (mediaQuota?.nearLimit && resp?.rawText) {
+          resp.rawText += `\n⚠️ Attenzione quota: Posso rehostare al massimo altri ${mediaQuota.remainingCount} video o ${mediaQuota.remainingMb}MB oggi prima del reset della quota Telegram API.`;
+        }
       }
+      return {
+        ...resp,
+        afterSend: () => services.animeArchive.kickWorker(),
+      };
     }
     return resp;
   },
@@ -551,12 +562,20 @@ export const callbackHandlers: CallbackSpec[] = [
 function archiveConfirmationResponse(result: AnimeArchiveConfirmationResult) {
   if (result.status === 'queued') {
     const count = result.job.episodes.length;
+    const reusable = result.reusableCount ?? 0;
+    const pendingCount = result.job.episodes.filter((ep) => ep.status !== 'done').length;
+    const reuseNote =
+      reusable > 0 && pendingCount > 0
+        ? reusable >= pendingCount
+          ? ' (già pronti su Telegram: invio senza riscaricare né consumare quota)'
+          : ` (${reusable}/${pendingCount} già su Telegram senza riscaricare né consumare quota)`
+        : '';
     return {
       rawText:
         result.created || result.changed
           ? count === 1
-            ? 'Perfetto, episodio in coda. Te lo mando qui appena è pronto.'
-            : `Perfetto, archivio in coda: ${count} episodi, uno alla volta.`
+            ? `Perfetto, episodio in coda. Te lo mando qui appena è pronto.${reuseNote}`
+            : `Perfetto, archivio in coda: ${count} episodi, uno alla volta.${reuseNote}`
           : 'Questa richiesta è già stata presa in carico.',
       textFormat: 'plain' as const,
       clearOriginKeyboard: true,

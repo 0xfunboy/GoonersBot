@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { formatProgressBar, ImageProgressReporter } from '../src/telegram/imageProgress.js';
 import { formatPersonMention } from '../src/utils/handles.js';
 

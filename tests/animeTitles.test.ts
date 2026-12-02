@@ -192,4 +192,3 @@ describe('parseSemanticEpisodeNumber and parseNaturalAnimeRequest', () => {
     expect(parsedOrdinals.cleanQuery).toBe('jujutsu kaisen');
   });
 });
-

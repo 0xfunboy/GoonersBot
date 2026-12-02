@@ -373,22 +373,38 @@ export async function createBot(config: AppConfig, services: Services): Promise<
 
   // Publish the command menu across all scopes (Default, All Groups, All Administrators)
   // in both English and Italian so all Telegram clients see the updated list immediately.
-  const englishMenu = [...commandHandlers]
-    .sort((a, b) => a.priority - b.priority || a.command.localeCompare(b.command))
-    .map((c) => ({
-      command: menuNameForCommand(c),
-      description:
-        services.localizer.t(`${c.command}_description`, {}, 'english') ?? 'GoonersBot command',
-    }));
-  const italianMenu = [...commandHandlers]
-    .sort((a, b) => a.priority - b.priority || a.command.localeCompare(b.command))
-    .map((c) => ({
-      command: menuNameForCommand(c),
-      description:
-        services.localizer.t(`${c.command}_description`, {}, 'italian') ??
-        services.localizer.t(`${c.command}_description`, {}, 'english') ??
-        'Comando GoonersBot',
-    }));
+  const dynamicCapabilities = services.capabilities.list();
+  const dynamicEnglish = dynamicCapabilities.map((c) => ({
+    command: c.command,
+    description: (c.description || 'Custom capability').slice(0, 100),
+  }));
+  const dynamicItalian = dynamicCapabilities.map((c) => ({
+    command: c.command,
+    description: (c.description || 'Capacità personalizzata').slice(0, 100),
+  }));
+
+  const englishMenu = [
+    ...[...commandHandlers]
+      .sort((a, b) => a.priority - b.priority || a.command.localeCompare(b.command))
+      .map((c) => ({
+        command: menuNameForCommand(c),
+        description:
+          services.localizer.t(`${c.command}_description`, {}, 'english') ?? 'GoonersBot command',
+      })),
+    ...dynamicEnglish,
+  ];
+  const italianMenu = [
+    ...[...commandHandlers]
+      .sort((a, b) => a.priority - b.priority || a.command.localeCompare(b.command))
+      .map((c) => ({
+        command: menuNameForCommand(c),
+        description:
+          services.localizer.t(`${c.command}_description`, {}, 'italian') ??
+          services.localizer.t(`${c.command}_description`, {}, 'english') ??
+          'Comando GoonersBot',
+      })),
+    ...dynamicItalian,
+  ];
 
   await Promise.allSettled([
     bot.api.setMyCommands(englishMenu),
@@ -396,7 +412,10 @@ export async function createBot(config: AppConfig, services: Services): Promise<
     bot.api.setMyCommands(englishMenu, { scope: { type: 'all_group_chats' } }),
     bot.api.setMyCommands(italianMenu, { scope: { type: 'all_group_chats' }, language_code: 'it' }),
     bot.api.setMyCommands(englishMenu, { scope: { type: 'all_chat_administrators' } }),
-    bot.api.setMyCommands(italianMenu, { scope: { type: 'all_chat_administrators' }, language_code: 'it' }),
+    bot.api.setMyCommands(italianMenu, {
+      scope: { type: 'all_chat_administrators' },
+      language_code: 'it',
+    }),
   ]).then((results) => {
     for (const r of results) {
       if (r.status === 'rejected') log.warn({ err: r.reason }, 'setMyCommands scope failed');

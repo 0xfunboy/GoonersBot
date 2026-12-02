@@ -80,6 +80,7 @@ describe('yt-dlp argument hardening', () => {
     expect(args[durationTemplate + 1]).toBe('/tmp/ytdlp-test/.ytdlp-duration-seconds.txt');
     expect(args.filter((arg) => arg === '--print-to-file')).toHaveLength(2);
     expect(args).toContain('/tmp/ytdlp-test/.ytdlp-final-paths.txt');
+    expect(optionValue(args, '--match-filter')).toBe('!is_live & duration<=?180');
     expect(args.at(-1)).toBe('https://www.youtube.com/shorts/example');
   });
 

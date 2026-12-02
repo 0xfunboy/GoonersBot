@@ -9,7 +9,11 @@ import {
   videoThumbnail,
 } from '../../providers/media/linkMedia/normalizer.js';
 import { downloadToFile } from '../../providers/media/linkMedia/http.js';
-import { sendPreparedMediaToChat } from '../../providers/media/linkMedia/telegramSender.js';
+import { isInvalidTelegramFileReference } from '../../providers/media/linkMedia/telegramErrors.js';
+import {
+  sendCachedPreparedMediaToChat,
+  sendPreparedMediaToChat,
+} from '../../providers/media/linkMedia/telegramSender.js';
 import { downloadWithYtdlp } from '../../providers/media/linkMedia/ytdlp.js';
 import { type GroupQuotaService, secondsToNextWindow } from '../../services/groupQuota.js';
 import type { Storage } from '../../storage/index.js';
@@ -26,6 +30,7 @@ import { assertAllowedArchiveUrl } from './http.js';
 import { escapeTelegramHtml } from '../../telegram/format.js';
 import { AnimeArchiveProgressReporter } from './progress.js';
 import type { AnimeSourceRegistry } from './registry.js';
+import { STREAMINGCOMMUNITY_MEDIA_HOSTS } from './streamingCommunity.js';
 import {
   AnimeArchiveError,
   type AnimeArchiveEpisode,
@@ -337,11 +342,9 @@ export class AnimeArchiveWorker {
       }
       const finalized = await this.storage.animeArchive.jobs.finalizeJob(job.id, this.workerId);
       if (finalized) {
-        if (finalized.state === 'done') {
-          await progress.delete();
-        } else {
-          await progress.finishing();
-        }
+        // Retire the temporary status bubble across all terminal states so it cannot linger or
+        // race ahead of/behind the permanent completion summary.
+        await progress.delete();
         await this.notifyFinalSummary(finalized, api);
       }
     } finally {
@@ -409,6 +412,9 @@ export class AnimeArchiveWorker {
     if (job.source === 'hentaisaturn' && !this.mediaCfg.nsfwAllow) {
       throw new ArchiveEpisodeFailure('HentaiSaturn archive is disabled by NSFW policy', false);
     }
+    const cachedDelivery = await this.tryDeliverCachedEpisode(job, row, api, signal, progress);
+    if (cachedDelivery) return cachedDelivery;
+
     if (!job.quotaBypass) {
       const preflight = await this.quota.canReserveMedia(job.destination.chatId, 1);
       if (!preflight.allowed) {
@@ -589,6 +595,7 @@ export class AnimeArchiveWorker {
           chatId: job.destination.chatId,
           messageId: sent.messageId,
           ...(sent.fileId ? { fileId: sent.fileId } : {}),
+          ...(sent.fileUniqueId ? { fileUniqueId: sent.fileUniqueId } : {}),
           mediaKind: sent.kind === 'document' ? ('document' as const) : ('video' as const),
         },
       };
@@ -607,6 +614,143 @@ export class AnimeArchiveWorker {
     } finally {
       await rm(workdir, { recursive: true, force: true }).catch(() => undefined);
     }
+  }
+
+  /**
+   * Reuse an already-uploaded Telegram file_id from another chat/job so subsequent chats receive
+   * identical episodes instantaneously without re-downloading source streams or spending media quota.
+   */
+  private async tryDeliverCachedEpisode(
+    job: AnimeArchiveJobDoc,
+    row: AnimeArchiveJobEpisode,
+    api: Api,
+    signal: AbortSignal,
+    progress: AnimeArchiveProgressReporter,
+  ): Promise<DeliveredAnimeEpisode | null> {
+    const findReceipts = this.storage.animeArchive.jobs.findReusableEpisodeReceipts;
+    if (!findReceipts) return null;
+    const candidates =
+      (await findReceipts
+        .call(this.storage.animeArchive.jobs, {
+          source: job.source,
+          seriesId: job.series.id,
+          episodeId: row.id,
+          limit: 3,
+        })
+        .catch(() => null)) ?? [];
+
+    for (const cached of candidates) {
+      const fileId = cached.fileId;
+      if (!fileId) continue;
+      const cachedKind: 'video' | 'document' =
+        cached.mediaKind === 'document' ? 'document' : 'video';
+      const canSendMethod =
+        cachedKind === 'document'
+          ? typeof api.sendDocument === 'function'
+          : typeof api.sendVideo === 'function';
+      if (!canSendMethod) return null;
+
+      signal.throwIfAborted();
+      const leaseRenewed = await this.storage.animeArchive.jobs.renewLease(
+        job.id,
+        this.workerId,
+        Math.max(MIN_LEASE_MS, this.cfg.timeoutMs * 2),
+      );
+      if (!leaseRenewed) {
+        throw new ArchiveEpisodeFailure(
+          'Anime archive lease was lost before cached delivery',
+          true,
+        );
+      }
+      const deliveryToken = randomBytes(18).toString('base64url');
+      const marked = await this.storage.animeArchive.jobs.beginEpisodeDelivery(
+        job.id,
+        row.id,
+        this.workerId,
+        deliveryToken,
+      );
+      if (!marked) {
+        throw new ArchiveEpisodeFailure(
+          'Anime archive lease was lost before cached delivery marker',
+          true,
+        );
+      }
+      if (signal.aborted) {
+        await this.storage.animeArchive.jobs
+          .abortEpisodeDelivery(job.id, row.id, this.workerId, deliveryToken)
+          .catch(() => null);
+        throw signal.reason;
+      }
+
+      try {
+        const sent = await progress.during(row, 'upload', () =>
+          sendCachedPreparedMediaToChat({
+            api,
+            chatId: job.destination.chatId,
+            kind: cachedKind,
+            fileId,
+            caption: `${job.series.title} — Episodio ${displayEpisodeNumber(row.number)}`,
+            signal,
+            ...(job.destination.threadId === null
+              ? {}
+              : { messageThreadId: job.destination.threadId }),
+            ...(job.destination.replyToMessageId === null
+              ? {}
+              : { replyToMessageId: job.destination.replyToMessageId }),
+          }),
+        );
+        log.info(
+          { jobId: job.id, source: job.source, episode: row.number },
+          'anime archive episode reused via Telegram file_id',
+        );
+        return {
+          deliveryToken,
+          receipt: {
+            chatId: job.destination.chatId,
+            messageId: sent.messageId,
+            fileId: sent.fileId ?? fileId,
+            ...(sent.fileUniqueId
+              ? { fileUniqueId: sent.fileUniqueId }
+              : cached.fileUniqueId
+                ? { fileUniqueId: cached.fileUniqueId }
+                : {}),
+            mediaKind: sent.kind === 'document' ? 'document' : 'video',
+          },
+        };
+      } catch (error) {
+        if (isInvalidTelegramFileReference(error)) {
+          const aborted = await this.storage.animeArchive.jobs
+            .abortEpisodeDelivery(job.id, row.id, this.workerId, deliveryToken)
+            .catch(() => null);
+          if (!aborted) {
+            const terminalized = Boolean(
+              await this.storage.animeArchive.jobs
+                .markEpisodeDeliveryUnknown(job.id, row.id, this.workerId, deliveryToken)
+                .catch(() => null),
+            );
+            throw new ArchiveDeliveryOutcomeUnknown(deliveryToken, terminalized, error);
+          }
+          log.info(
+            { jobId: job.id, source: job.source, episode: row.number },
+            'cached Telegram file_id rejected; falling back to source download',
+          );
+          continue;
+        }
+        if (isDefinitiveTelegramApiRejection(error)) {
+          const aborted = await this.storage.animeArchive.jobs
+            .abortEpisodeDelivery(job.id, row.id, this.workerId, deliveryToken)
+            .catch(() => null);
+          if (aborted) throw error;
+        }
+        const terminalized = Boolean(
+          await this.storage.animeArchive.jobs
+            .markEpisodeDeliveryUnknown(job.id, row.id, this.workerId, deliveryToken)
+            .catch(() => null),
+        );
+        throw new ArchiveDeliveryOutcomeUnknown(deliveryToken, terminalized, error);
+      }
+    }
+    return null;
   }
 
   /**
@@ -894,7 +1038,7 @@ function isDefinitiveTelegramApiRejection(error: unknown): boolean {
 }
 
 function mediaHostsFor(source: AnimeArchiveSource): readonly string[] {
-  if (source === 'streamingcommunity') return ['vixcloud.co', 'vix-content.net'];
+  if (source === 'streamingcommunity') return STREAMINGCOMMUNITY_MEDIA_HOSTS;
   return source === 'animeunity' ? ANIMEUNITY_MEDIA_HOSTS : HENTAISATURN_MEDIA_HOSTS;
 }
 

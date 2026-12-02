@@ -389,6 +389,232 @@ export class StyleEngine {
    * metaphors are still the same joke mechanism to humans, so after two recent uses the whole
    * concept family becomes temporarily forbidden unless it is the actual factual topic.
    */
+  private static readonly MOTIF_STOPWORDS = new Set([
+    // Italian
+    'anche',
+    'allora',
+    'ancora',
+    'adesso',
+    'altro',
+    'altra',
+    'altri',
+    'altre',
+    'avere',
+    'aveva',
+    'basta',
+    'bene',
+    'certo',
+    'ciao',
+    'cioe',
+    'come',
+    'contro',
+    'cosa',
+    'cose',
+    'dentro',
+    'detto',
+    'deve',
+    'devi',
+    'devo',
+    'dimmi',
+    'dire',
+    'domani',
+    'dopo',
+    'dove',
+    'diciamo',
+    'ecco',
+    'essere',
+    'fare',
+    'fatto',
+    'fatti',
+    'forse',
+    'fuori',
+    'giorno',
+    'grazie',
+    'gruppo',
+    'hanno',
+    'ieri',
+    'magari',
+    'male',
+    'meglio',
+    'meno',
+    'mentre',
+    'messaggio',
+    'modo',
+    'molto',
+    'niente',
+    'nulla',
+    'oggi',
+    'ogni',
+    'peggio',
+    'pensa',
+    'perche',
+    'pero',
+    'poco',
+    'posso',
+    'prima',
+    'proprio',
+    'puoi',
+    'qualcosa',
+    'qualcuno',
+    'quando',
+    'quanta',
+    'quanto',
+    'quella',
+    'quelle',
+    'quelli',
+    'quello',
+    'questa',
+    'queste',
+    'questi',
+    'questo',
+    'risposta',
+    'roba',
+    'sara',
+    'scusa',
+    'sembra',
+    'sempre',
+    'senti',
+    'senza',
+    'siamo',
+    'siete',
+    'solo',
+    'sono',
+    'sopra',
+    'sotto',
+    'stata',
+    'state',
+    'stati',
+    'stato',
+    'stessa',
+    'stesso',
+    'tanta',
+    'tante',
+    'tanti',
+    'tanto',
+    'tempo',
+    'tipo',
+    'tutta',
+    'tutte',
+    'tutti',
+    'tutto',
+    'vado',
+    'vedi',
+    'vedo',
+    'vero',
+    'vera',
+    'verso',
+    'viene',
+    'volta',
+    'volte',
+    'vuole',
+    'chat',
+    'anno',
+    'anni',
+    // English
+    'about',
+    'also',
+    'always',
+    'back',
+    'been',
+    'could',
+    'even',
+    'everything',
+    'from',
+    'good',
+    'have',
+    'here',
+    'just',
+    'know',
+    'like',
+    'look',
+    'make',
+    'maybe',
+    'more',
+    'most',
+    'much',
+    'need',
+    'never',
+    'nothing',
+    'only',
+    'really',
+    'right',
+    'should',
+    'some',
+    'someone',
+    'something',
+    'sorry',
+    'still',
+    'than',
+    'thanks',
+    'that',
+    'their',
+    'them',
+    'then',
+    'there',
+    'these',
+    'they',
+    'think',
+    'this',
+    'time',
+    'today',
+    'very',
+    'want',
+    'well',
+    'were',
+    'what',
+    'when',
+    'where',
+    'which',
+    'while',
+    'will',
+    'with',
+    'would',
+    'your',
+    // Spanish
+    'ahora',
+    'algo',
+    'antes',
+    'buena',
+    'bueno',
+    'como',
+    'cuando',
+    'desde',
+    'despues',
+    'donde',
+    'entre',
+    'esas',
+    'esos',
+    'esta',
+    'estas',
+    'esto',
+    'estos',
+    'gracias',
+    'hacer',
+    'hacia',
+    'hasta',
+    'hecho',
+    'nada',
+    'nunca',
+    'para',
+    'pero',
+    'porque',
+    'puede',
+    'pueden',
+    'quien',
+    'sobre',
+    'tiene',
+    'tienen',
+    'toda',
+    'todas',
+    'todo',
+    'todos',
+  ]);
+
+  private static motifStem(word: string): string {
+    const fold = word.normalize('NFD').replace(/[\u0300-\u036f]/gu, '');
+    return fold.length >= 5 ? fold.replace(/[aeiou]$/u, '') : fold;
+  }
+
   fatiguedConcepts(recent: BotReplyRecord[]): string[] {
     const counts = new Map<string, number>();
     for (const reply of recent.slice(0, 6)) {
@@ -400,6 +626,67 @@ export class StyleEngine {
       .filter(([, count]) => count >= 2)
       .map(([concept]) => CONCEPT_FATIGUE_LABELS[concept] ?? concept)
       .slice(0, 5);
+  }
+
+  /**
+   * Detect repeated content-word props/motifs (e.g. "corvo", "fumo", "fuoco") appearing across
+   * multiple recent bot replies so custom personas don't loop the same imagery every turn.
+   * Excludes stopwords and terms explicitly mentioned in the user's current message.
+   */
+  fatiguedMotifs(recent: BotReplyRecord[], currentText = ''): string[] {
+    const window = recent.slice(0, 6);
+    if (window.length < 2) return [];
+    const currentStems = new Set(
+      (
+        currentText
+          .replace(/https?:\/\/\S+/giu, ' ')
+          .replace(/@[\p{L}\p{N}_]+/gu, ' ')
+          .toLowerCase()
+          .match(/[\p{L}]{4,}/gu) ?? []
+      ).map((w) => StyleEngine.motifStem(w)),
+    );
+    const stems = new Map<
+      string,
+      { docCount: number; totalCount: number; forms: Map<string, number> }
+    >();
+    for (const reply of window) {
+      const cleaned = reply.text
+        .replace(/https?:\/\/\S+/giu, ' ')
+        .replace(/@[\p{L}\p{N}_]+/gu, ' ')
+        .toLowerCase();
+      const tokens = cleaned.match(/[\p{L}]{4,}/gu) ?? [];
+      const seenInReply = new Set<string>();
+      for (const word of tokens) {
+        const folded = word.normalize('NFD').replace(/[\u0300-\u036f]/gu, '');
+        if (StyleEngine.MOTIF_STOPWORDS.has(folded)) continue;
+        const stem = StyleEngine.motifStem(word);
+        if (currentStems.has(stem)) continue;
+        const entry = stems.get(stem) ?? { docCount: 0, totalCount: 0, forms: new Map() };
+        if (!seenInReply.has(stem)) {
+          seenInReply.add(stem);
+          entry.docCount += 1;
+        }
+        entry.totalCount += 1;
+        entry.forms.set(word, (entry.forms.get(word) ?? 0) + 1);
+        stems.set(stem, entry);
+      }
+    }
+    return [...stems.values()]
+      .filter((entry) => entry.docCount >= 2)
+      .sort((a, b) => b.docCount - a.docCount || b.totalCount - a.totalCount)
+      .map((entry) => {
+        let best = '';
+        let bestCount = -1;
+        for (const [form, count] of entry.forms) {
+          if (count > bestCount || (count === bestCount && form.length > best.length)) {
+            best = form;
+            bestCount = count;
+          }
+        }
+        return best;
+      })
+      .filter(Boolean)
+      .slice(0, 6);
   }
 }
 

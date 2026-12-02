@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
-import { modeCommand, addmodeCommand } from '../src/telegram/handlers/commands/modes.js';
+import {
+  modeCommand,
+  addmodeCommand,
+  modedescCommand,
+} from '../src/telegram/handlers/commands/modes.js';
 import { clearfactsCommand } from '../src/telegram/handlers/commands/facts.js';
 import { nsfwCommand } from '../src/telegram/handlers/commands/nsfw.js';
 import { approveCommand } from '../src/telegram/handlers/commands/access.js';
@@ -371,5 +375,125 @@ describe('clearfacts permission adaptation', () => {
       input(services, ['@alice'], context({ isGroupAdmin: false })),
     );
     expect(res?.text).toBe('facts_cleared');
+  });
+});
+
+describe('/mode inspection and editing', () => {
+  const customMode = {
+    id: 'm2',
+    name: 'profeta',
+    description: 'profeta. Oracolo breve senza cliché.',
+    isActive: true,
+    nsfw: false,
+    isBuiltin: false,
+    createdByHandle: '@elcirujanogreen',
+  };
+  const builtinMode = {
+    id: 'm1',
+    name: '🔥 Roast',
+    description: 'Sii tagliente.',
+    isActive: false,
+    nsfw: false,
+    isBuiltin: true,
+    createdByHandle: null,
+  };
+
+  it('/mode info shows the active mode instructions cleanly without duplicated name prefix', async () => {
+    const services = {
+      getLanguage: vi.fn().mockResolvedValue('italian'),
+      modes: {
+        getActive: vi.fn().mockResolvedValue(customMode),
+        list: vi.fn().mockResolvedValue([builtinMode, customMode]),
+      },
+    };
+    const res = await modeCommand.handle(input(services, ['info']));
+    expect(res?.text).toBe('mode_details');
+    expect(res?.vars?.mode_name).toBe('profeta');
+    expect(res?.vars?.mode_description).toBe('Oracolo breve senza cliché.');
+    expect(String(res?.vars?.badges)).toContain('attiva');
+    expect(String(res?.vars?.badges)).toContain('@elcirujanogreen');
+  });
+
+  it('/mode <name> and /mode list work for non-admin approved users', async () => {
+    const services = {
+      getLanguage: vi.fn().mockResolvedValue('italian'),
+      modes: {
+        list: vi.fn().mockResolvedValue([builtinMode, customMode]),
+      },
+    };
+    const inspectRes = await modeCommand.handle(input(services, ['roast']));
+    expect(inspectRes?.text).toBe('mode_details');
+    expect(inspectRes?.vars?.mode_name).toBe('🔥 Roast');
+
+    const listRes = await modeCommand.handle(input(services, ['list']));
+    expect(listRes?.text).toBe('modes_list');
+    expect(String(listRes?.vars?.modes_list)).toContain('profeta');
+    expect(String(listRes?.vars?.modes_list)).toContain('🔥 Roast');
+  });
+
+  it('/mode edit enforces admin permissions and preserves multiline instructions', async () => {
+    const updateCustom = vi.fn().mockResolvedValue({
+      status: 'updated',
+      mode: { ...customMode, description: 'Riga 1.\nRiga 2.' },
+    });
+    const services = {
+      getLanguage: vi.fn().mockResolvedValue('italian'),
+      permissions: { isBotAdminPerson: () => false },
+      modes: { updateCustom },
+    };
+
+    const denied = await modeCommand.handle(
+      input(services, ['edit', 'profeta', '|', 'Nuova'], context({ isGroupAdmin: false })),
+    );
+    expect(denied?.text).toBe('mode_admin_only');
+    expect(updateCustom).not.toHaveBeenCalled();
+
+    const ok = await modeCommand.handle({
+      ...input(
+        services,
+        ['edit', 'profeta', 'Riga', '1.', 'Riga', '2.'],
+        context({ isGroupAdmin: true }),
+      ),
+      message: { messageText: '/mode edit profeta\nRiga 1.\nRiga 2.', timestamp: new Date() },
+    });
+    expect(updateCustom).toHaveBeenCalledWith(-1, 'profeta', 'Riga 1.\nRiga 2.', '@bob');
+    expect(ok?.text).toBe('mode_updated');
+    expect(ok?.vars?.mode_name).toBe('profeta');
+  });
+
+  it('/modedesc reports who configured/updated/activated a mode, when, and what is configured', async () => {
+    const auditedMode = {
+      ...customMode,
+      createdAt: new Date('2026-11-09T14:23:00Z'),
+      updatedByHandle: '@funboy',
+      updatedAt: new Date('2026-11-26T09:05:00Z'),
+      activatedByHandle: '@elcirujanogreen',
+      activatedAt: new Date('2026-11-26T09:08:00Z'),
+    };
+    const services = {
+      getLanguage: vi.fn().mockResolvedValue('italian'),
+      modes: {
+        getActive: vi.fn().mockResolvedValue(auditedMode),
+        list: vi.fn().mockResolvedValue([builtinMode, auditedMode]),
+      },
+    };
+
+    const res = await modedescCommand.handle(input(services, []));
+    expect(res?.text).toBe('mode_desc_report');
+    expect(res?.vars?.mode_name).toBe('profeta');
+    expect(res?.vars?.mode_description).toBe('Oracolo breve senza cliché.');
+    expect(String(res?.vars?.audit_lines)).toContain('@elcirujanogreen');
+    expect(String(res?.vars?.audit_lines)).toContain('2026-11-09 14:23 UTC');
+    expect(String(res?.vars?.audit_lines)).toContain('@funboy (2026-11-26 09:05 UTC)');
+    expect(String(res?.vars?.audit_lines)).toContain('@elcirujanogreen (2026-11-26 09:08 UTC)');
+
+    const named = await modedescCommand.handle(input(services, ['roast']));
+    expect(named?.text).toBe('mode_desc_report');
+    expect(named?.vars?.mode_name).toBe('🔥 Roast');
+    expect(String(named?.vars?.audit_lines)).toContain('sistema (built-in)');
+    expect(String(named?.vars?.audit_lines)).toContain('data non registrata');
+
+    const missing = await modedescCommand.handle(input(services, ['inesistente']));
+    expect(missing?.text).toBe('mode_not_found');
   });
 });

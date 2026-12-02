@@ -45,6 +45,7 @@ import {
   MemoryPrivacyGuard,
   type CompanionMemory,
 } from '../companion/memory/index.js';
+import { ParoliereRepository } from '../games/paroliere/repository.js';
 
 const log = childLogger('storage');
 
@@ -92,6 +93,7 @@ export class Storage {
   readonly memoryPrivacy: MemoryPrivacyGuard;
   readonly integrations: MongoIntegrationRepository;
   readonly workflowTicks: WorkflowTickCoordinator;
+  readonly paroliere: ParoliereRepository;
 
   private constructor(
     private readonly connection: MongoConnection,
@@ -139,6 +141,7 @@ export class Storage {
     this.companionTasks = new CompanionTaskRepository(db);
     this.integrations = new MongoIntegrationRepository(db);
     this.workflowTicks = new WorkflowTickCoordinator(db);
+    this.paroliere = new ParoliereRepository(db);
     this.companionMemory = new CompanionMemoryService(new MongoMemoryRepository(db), {
       list: async (scope) => {
         const aliases = await this.users.listAliasesByTelegramId(scope.ownerTelegramId);
@@ -250,6 +253,7 @@ export class Storage {
     await ReminderService.ensureIndexes(this.db);
     await MongoIntegrationRepository.ensureIndexes(this.db);
     await WorkflowTickCoordinator.ensureIndexes(this.db);
+    await this.paroliere.ensureIndexes();
     log.info('indexes ensured');
   }
 

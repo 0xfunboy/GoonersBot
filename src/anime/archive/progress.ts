@@ -25,7 +25,9 @@ export class AnimeArchiveProgressReporter {
   private lastText = '';
   private pendingText: string | undefined;
   private flushing = false;
+  private flushPromise: Promise<void> | undefined;
   private disabled = false;
+  private stopped = false;
 
   constructor(
     private readonly api: Pick<Api, 'sendMessage' | 'editMessageText'> & {
@@ -96,6 +98,9 @@ export class AnimeArchiveProgressReporter {
 
   /** Delete the temporary progress bar message from Telegram when the task is complete. */
   async delete(): Promise<void> {
+    this.stopped = true;
+    this.pendingText = undefined;
+    await this.flushPromise?.catch(() => undefined);
     if (this.messageId !== undefined && !this.disabled) {
       const msgId = this.messageId;
       this.messageId = undefined;
@@ -133,18 +138,19 @@ export class AnimeArchiveProgressReporter {
   }
 
   private async write(text: string): Promise<void> {
-    if (this.disabled || text === this.lastText || text === this.pendingText) return;
+    if (this.disabled || this.stopped || text === this.lastText || text === this.pendingText)
+      return;
     // Coalesce to the newest state. This method intentionally returns immediately: observability
     // must never delay lease renewal, download, conversion or the at-most-once delivery latch.
     this.pendingText = text;
     if (this.flushing) return;
     this.flushing = true;
-    void this.flush();
+    this.flushPromise = this.flush();
   }
 
   private async flush(): Promise<void> {
     try {
-      while (!this.disabled && this.pendingText !== undefined) {
+      while (!this.disabled && !this.stopped && this.pendingText !== undefined) {
         const text = this.pendingText;
         this.pendingText = undefined;
         try {
@@ -186,9 +192,10 @@ export class AnimeArchiveProgressReporter {
       }
     } finally {
       this.flushing = false;
-      if (!this.disabled && this.pendingText !== undefined) {
+      this.flushPromise = undefined;
+      if (!this.disabled && !this.stopped && this.pendingText !== undefined) {
         this.flushing = true;
-        void this.flush();
+        this.flushPromise = this.flush();
       }
     }
   }

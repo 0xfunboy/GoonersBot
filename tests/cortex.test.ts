@@ -230,7 +230,7 @@ describe('Cortex', () => {
     expect(prompt).toContain('preserve that exact series/edition');
     expect(prompt).toContain('after YOU have classified the intent');
     expect(prompt).toContain('args.title must be the clean canonical anime title');
-    expect(prompt).toContain("cercami hunter per hunter serie 1 ep 1");
+    expect(prompt).toContain('cercami hunter per hunter serie 1 ep 1');
     expect(prompt).toContain('"query":"Hunter x Hunter"');
     expect(prompt).not.toContain('official streaming links');
   });
@@ -539,16 +539,14 @@ describe('Cortex', () => {
       scene,
       history: [],
       currentMessage:
-        'Genera Johnny e la moglie durante il derby Milan Inter, e la moglie milanista piange per la vittoria dell\'Inter per 4-0',
+        "Genera Johnny e la moglie durante il derby Milan Inter, e la moglie milanista piange per la vittoria dell'Inter per 4-0",
       botIsAddressed: true,
       recentNegativeFeedback: false,
       capabilities: caps,
     });
     expect(out.source).toBe('llm');
     expect(out.intents).toContain('make_image');
-    expect(out.toolCalls).toContainEqual(
-      expect.objectContaining({ tool: 'image_gen' }),
-    );
+    expect(out.toolCalls).toContainEqual(expect.objectContaining({ tool: 'image_gen' }));
     expect(out.conversationalReply).toContain('Johnny');
     expect(cortexToTurnEvaluation(out, true).action).toBe('generate_image');
   });

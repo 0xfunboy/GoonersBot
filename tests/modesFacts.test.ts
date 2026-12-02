@@ -27,6 +27,75 @@ describe('ModeService.add (name heuristic)', () => {
     const svc = new ModeService(fakeStorage({ modes: { add: vi.fn().mockResolvedValue(false) } }));
     expect(await svc.add(-1, 'Hype. loud energy', '@bob')).toBeNull();
   });
+
+  it('strips redundant mode-name prefix when body follows and updates custom modes safely', async () => {
+    const add = vi.fn().mockResolvedValue(true);
+    const updateDescription = vi.fn().mockResolvedValue(true);
+    const customMode = {
+      id: 'm2',
+      name: 'profeta',
+      description: 'Vecchie istruzioni',
+      isActive: true,
+      nsfw: false,
+      isBuiltin: false,
+      createdByHandle: '@bob',
+    };
+    const builtinMode = {
+      id: 'm1',
+      name: '🔥 Roast',
+      description: 'Roast harder.',
+      isActive: false,
+      nsfw: false,
+      isBuiltin: true,
+      createdByHandle: null,
+    };
+    const svc = new ModeService(
+      fakeStorage({
+        modes: {
+          add,
+          list: vi.fn().mockResolvedValue([builtinMode, customMode]),
+          updateDescription,
+        },
+      }),
+    );
+
+    await svc.add(-1, 'Profeta. Parla a enigmi brevi.', '@bob');
+    expect(add).toHaveBeenCalledWith(-1, 'Profeta', 'Parla a enigmi brevi.', '@bob', false);
+
+    // Single-sentence mode preserves the whole string.
+    await svc.add(-1, 'Concise bullets only', '@bob');
+    expect(add).toHaveBeenCalledWith(
+      -1,
+      'Concise bullets only',
+      'Concise bullets only',
+      '@bob',
+      false,
+    );
+
+    expect(await svc.updateCustom(-1, 'roast', 'Nuova desc')).toEqual({ status: 'builtin' });
+    expect(await svc.updateCustom(-1, 'missing', 'Nuova desc')).toEqual({ status: 'not_found' });
+
+    const updated = await svc.updateCustom(-1, 'profeta', '[nsfw] profeta. Nuove istruzioni.');
+    expect(updated).toEqual({
+      status: 'updated',
+      mode: { ...customMode, description: 'Nuove istruzioni.', nsfw: true },
+    });
+    expect(updateDescription).toHaveBeenCalledWith(-1, 'm2', 'Nuove istruzioni.', true);
+
+    const audited = await svc.updateCustom(-1, 'profeta', 'Aggiornata da editor.', '@alice');
+    expect(audited.status).toBe('updated');
+    if (audited.status === 'updated') {
+      expect(audited.mode.updatedByHandle).toBe('@alice');
+      expect(audited.mode.updatedAt).toBeInstanceOf(Date);
+    }
+    expect(updateDescription).toHaveBeenCalledWith(
+      -1,
+      'm2',
+      'Aggiornata da editor.',
+      undefined,
+      '@alice',
+    );
+  });
 });
 
 describe('BanService', () => {
