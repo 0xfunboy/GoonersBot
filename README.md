@@ -16,13 +16,23 @@
 
 <p align="center">
   <b>An independent, group-native Telegram assistant for the <i>Gooners</i> community.</b><br>
-  It behaves like a specific foul-mouthed member of the group, while still doing real assistant
-  work: it reads files and replied media, verifies current facts, remembers people and threads,
-  uses tools honestly, and can acquire durable read-only research capabilities.
+  A familiar foul-mouthed voice in the chat. It follows conversations, ties memories to
+  source messages, reads files and images, handles voice notes and turns recurring
+  research requests into reusable commands.
 </p>
 
 Current release: **2.0.0**. See [CHANGELOG.md](./CHANGELOG.md) for breaking changes and migration
 notes.
+
+**Two ways to see what the bot has learned**
+
+- [Group memory](#brain-and-memory) keeps track of people and conversations. The
+  [memory tests](tests/memory.test.ts) show how the bot checks source message IDs
+  and keeps similar facts about different people separate.
+- [Capability Forge](#capability-forge) saves a read-only research workflow as a
+  slash command after a live trial succeeds. The [Forge tests](tests/capabilityForge.test.ts)
+  cover persistence across restarts and the difference between an installed recipe
+  and a proposal that still needs an external integration.
 
 ---
 
