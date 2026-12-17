@@ -600,4 +600,75 @@ describe('yt-dlp final file discovery', () => {
       expectedItems: 3,
     });
   });
+
+  it('retries Instagram single download without cookies when stale cookies cause JSONDecodeError', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'goonerbot-ytdlp-'));
+    workdirs.push(dir);
+    const mockedRun = vi.mocked(runProcessChecked);
+    mockedRun.mockReset();
+    mockedRun
+      .mockRejectedValueOnce(
+        new Error(
+          `yt-dlp exited 1: ERROR: [Instagram] DegjISYoag3: Failed to parse JSON (caused by JSONDecodeError("Expecting value in '': line 1 column 1 (char 0)"))`,
+        ),
+      )
+      .mockImplementationOnce(async () => {
+        await writeFile(join(dir, 'video.mp4'), Buffer.alloc(64, 1));
+        return { code: 0, stdout: Buffer.alloc(0), stderr: '' };
+      });
+
+    const result = await downloadWithYtdlp(
+      'https://www.instagram.com/reel/DegjISYoag3/',
+      dir,
+      config({ cookies: 'sessionid=stale; csrftoken=abc' }),
+    );
+    expect(result?.file).toBe(join(dir, 'video.mp4'));
+    expect(mockedRun).toHaveBeenCalledTimes(2);
+    expect(mockedRun.mock.calls[0]?.[1]).toContain('--cookies');
+    expect(mockedRun.mock.calls[1]?.[1]).not.toContain('--cookies');
+
+    // No infinite loop when the cookie-less attempt also fails with the same error.
+    mockedRun.mockReset();
+    mockedRun.mockRejectedValue(
+      new Error(
+        `yt-dlp exited 1: ERROR: [Instagram] DegjISYoag3: Failed to parse JSON (caused by JSONDecodeError("Expecting value"))`,
+      ),
+    );
+    await expect(
+      downloadWithYtdlp(
+        'https://www.instagram.com/reel/DegjISYoag3/',
+        dir,
+        config({ cookies: 'sessionid=stale' }),
+      ),
+    ).rejects.toThrow(/JSONDecodeError/);
+    expect(mockedRun).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries batch carousel download without cookies on cookie/JSON failure', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'goonerbot-ytdlp-'));
+    workdirs.push(dir);
+    const mockedRun = vi.mocked(runProcessChecked);
+    mockedRun.mockReset();
+    mockedRun
+      .mockRejectedValueOnce(
+        new Error(
+          `yt-dlp exited 1: ERROR: [Instagram] AbC123: Failed to parse JSON (caused by JSONDecodeError("Expecting value"))`,
+        ),
+      )
+      .mockImplementationOnce(async () => {
+        await writeFile(join(dir, 'item-00001.mp4'), Buffer.alloc(64, 1));
+        return { code: 0, stdout: Buffer.alloc(0), stderr: '' };
+      });
+
+    const result = await downloadManyWithYtdlp(
+      'https://www.instagram.com/p/AbC123/',
+      dir,
+      config({ cookies: 'sessionid=stale' }),
+      5,
+    );
+    expect(result?.items).toHaveLength(1);
+    expect(mockedRun).toHaveBeenCalledTimes(2);
+    expect(mockedRun.mock.calls[0]?.[1]).toContain('--cookies');
+    expect(mockedRun.mock.calls[1]?.[1]).not.toContain('--cookies');
+  });
 });

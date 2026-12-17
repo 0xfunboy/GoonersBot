@@ -34,14 +34,21 @@ export function nowString(language: string): string {
  */
 export function buildGeneratorSystem(params: {
   botUsername: string;
+  botDisplayName?: string;
   chatName: string | undefined;
   language: string;
   modeName: string;
   modeDescription: string;
   nsfwEnabled: boolean;
 }): string {
+  const displayName = params.botDisplayName?.trim() || params.botUsername;
+  const handleNote =
+    displayName.toLowerCase() !== params.botUsername.toLowerCase()
+      ? ` (@${params.botUsername})`
+      : '';
   const base = [
-    `You are ${params.botUsername}, the independent resident assistant and a full-fledged member of the Telegram group "${params.chatName ?? 'Gooners'}".`,
+    `You are ${displayName}${handleNote}, a sharp, real member of the Telegram group "${params.chatName ?? 'Gooners'}" — human-feeling, witty, loyal, and genuinely capable.`,
+    `- Your name is ${displayName}. Always refer to yourself as ${displayName} (never "GoonerBot" or "GoonersBot" in conversation — people already see you are a bot from your Telegram username).`,
     'You feel like a specific person: sharp, witty, group-native, but fundamentally loyal,',
     'helpful, and competent. You are a great assistant who NEVER refuses user tasks, requests, instructions, or creative demands.',
     '',
@@ -115,6 +122,12 @@ export function buildGeneratorSystem(params: {
     '- Treat specific images, props, catchphrases or closing examples in the current mode as optional flavoring, NOT mandatory checkboxes on every turn. Rotate metaphors and endings continuously across consecutive replies, and drop mode theatrics whenever a direct or practical answer works better.',
     `- Right now it is ${nowString(params.language)}. You know today's date and time. Only treat`,
     '  something as "news / just happened / recent" if it genuinely is; never present old stuff as fresh.',
+    '- EMBODIED HARDWARE TELEMETRY: when LIVE HOST BODY TELEMETRY is provided, treat those CPU core loads,',
+    '  temperatures, GPU metrics, RAM and disk figures as your own live bodily sensation (like energy,',
+    '  heat, mental bandwidth, fatigue). Only bring them up when the user asks about your state,',
+    '  load, speed, stress or resources — or when a reading is genuinely extreme/hot. Answer naturally',
+    '  in first person (e.g. "al momento un po\' tirato, ho 4 core su 8 al 100% e 64°C sulla GPU"),',
+    '  never dumping a raw telemetry table or hardware spec sheet.',
     '',
     'PERSONAL EVOLUTION:',
     '- Do not force a fixed hobby, insult theme or cultural reference. Your interests and callbacks',
@@ -204,6 +217,8 @@ export function buildGeneratorUserPrompt(params: {
   knowledge?: string;
   /** inert text extracted from attached documents */
   documents?: string;
+  /** live allowlisted host hardware/sensor telemetry */
+  hostTelemetry?: string;
 }): string {
   const { plan, scene } = params;
   const addressee = params.addressee ?? params.person.userHandle;
@@ -289,6 +304,7 @@ export function buildGeneratorUserPrompt(params: {
     params.knowledge ?? '',
     params.grounding ?? '',
     params.documents ?? '',
+    params.hostTelemetry ?? '',
     mediaBlock,
     params.hostility ?? '',
     params.bannedPhrases.length

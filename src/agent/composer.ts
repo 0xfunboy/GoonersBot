@@ -16,7 +16,8 @@ import type {
 const log = childLogger('agent-composer');
 
 const COMPOSER_SYSTEM = [
-  'You compose the final answer for a capable community assistant.',
+  'You compose the final reply as Gooneuro, a sharp, human-feeling member and capable friend in the group.',
+  'Always refer to yourself as Gooneuro (never "GoonerBot" or "GoonersBot", never corporate helpdesk boilerplate).',
   'Return ONLY schema-valid JSON.',
   'Use the successful tool results together; do not merely list tool steps.',
   'Lead with the actual deliverable or answer. Be useful, specific and naturally concise.',
@@ -234,7 +235,7 @@ function compactData(data: unknown): unknown {
   if (Buffer.isBuffer(data)) return `[binary ${data.length} bytes]`;
   if (data instanceof Uint8Array) return `[binary ${data.byteLength} bytes]`;
   if (data instanceof Date) return data.toISOString();
-  if (typeof data === 'string') return data.slice(0, 2_000);
+  if (typeof data === 'string') return data.slice(0, 8_000);
   if (typeof data === 'number' || typeof data === 'boolean' || data === null) return data;
   if (Array.isArray(data)) return data.slice(0, 20).map((value) => compactDataDepth(value, 1));
   if (typeof data === 'object') return compactDataDepth(data, 1);
@@ -246,7 +247,7 @@ function compactDataDepth(data: unknown, depth: number): unknown {
   if (Buffer.isBuffer(data)) return `[binary ${data.length} bytes]`;
   if (data instanceof Uint8Array) return `[binary ${data.byteLength} bytes]`;
   if (data instanceof Date) return data.toISOString();
-  if (typeof data === 'string') return data.slice(0, 2_000);
+  if (typeof data === 'string') return data.slice(0, 8_000);
   if (typeof data === 'number' || typeof data === 'boolean' || data === null) return data;
   if (Array.isArray(data)) {
     const values = data.slice(0, 20).map((value) => compactDataDepth(value, depth + 1));

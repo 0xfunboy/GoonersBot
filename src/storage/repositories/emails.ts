@@ -1,0 +1,111 @@
+import { ObjectId, type Collection, type Db, type Filter } from 'mongodb';
+import type { EmailDirection, EmailMessageDoc } from '../../domain/entities.js';
+
+export type EmailMessageRecord = EmailMessageDoc & { _id: string };
+
+type StoredEmailDoc = EmailMessageDoc & { _id: ObjectId };
+
+function toRecord(doc: StoredEmailDoc): EmailMessageRecord {
+  return {
+    ...doc,
+    _id: doc._id.toString(),
+  };
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export class EmailsRepo {
+  private readonly col: Collection<StoredEmailDoc>;
+
+  constructor(db: Db) {
+    this.col = db.collection<StoredEmailDoc>('emails');
+  }
+
+  static async ensureIndexes(db: Db): Promise<void> {
+    const col = db.collection<EmailMessageDoc>('emails');
+    await col.createIndex({ direction: 1, messageId: 1 }, { unique: true });
+    await col.createIndex({ receivedAt: -1 });
+    await col.createIndex({ imapUid: 1 });
+    await col.createIndex({ auditNotifiedAt: 1, receivedAt: 1 });
+  }
+
+  async recordIfNew(
+    doc: Omit<EmailMessageDoc, 'createdAt'>,
+  ): Promise<{ inserted: boolean; record: EmailMessageRecord | null }> {
+    const now = new Date();
+    const res = await this.col.updateOne(
+      { direction: doc.direction, messageId: doc.messageId },
+      {
+        $setOnInsert: {
+          ...doc,
+          auditNotifiedAt: doc.auditNotifiedAt ?? null,
+          createdAt: now,
+        },
+      },
+      { upsert: true },
+    );
+    const saved = await this.col.findOne({ direction: doc.direction, messageId: doc.messageId });
+    return {
+      inserted: res.upsertedCount > 0,
+      record: saved ? toRecord(saved) : null,
+    };
+  }
+
+  async markAuditNotified(direction: EmailDirection, messageId: string): Promise<void> {
+    await this.col.updateOne({ direction, messageId }, { $set: { auditNotifiedAt: new Date() } });
+  }
+
+  async listRecent(limit = 10, direction?: EmailDirection): Promise<EmailMessageRecord[]> {
+    const cap = Math.max(1, Math.min(limit, 50));
+    const filter: Filter<StoredEmailDoc> = direction ? { direction } : {};
+    const docs = await this.col.find(filter).sort({ receivedAt: -1 }).limit(cap).toArray();
+    return docs.map(toRecord);
+  }
+
+  async search(query: string, limit = 10): Promise<EmailMessageRecord[]> {
+    const trimmed = query.trim();
+    if (!trimmed) return this.listRecent(limit);
+    const cap = Math.max(1, Math.min(limit, 50));
+    const re = new RegExp(escapeRegex(trimmed), 'i');
+    const docs = await this.col
+      .find({
+        $or: [{ subject: re }, { from: re }, { to: re }, { textBody: re }, { snippet: re }],
+      })
+      .sort({ receivedAt: -1 })
+      .limit(cap)
+      .toArray();
+    return docs.map(toRecord);
+  }
+
+  async getById(idOrMessageId: string): Promise<EmailMessageRecord | null> {
+    const trimmed = idOrMessageId.trim();
+    if (!trimmed) return null;
+    if (/^[0-9a-f]{24}$/i.test(trimmed)) {
+      const byObjectId = await this.col.findOne({ _id: new ObjectId(trimmed) });
+      if (byObjectId) return toRecord(byObjectId);
+    }
+    const byMsgId = await this.col.findOne({ messageId: trimmed });
+    return byMsgId ? toRecord(byMsgId) : null;
+  }
+
+  async maxImapUid(): Promise<number | null> {
+    const doc = await this.col
+      .find({ direction: 'inbound', imapUid: { $gte: 0 } })
+      .sort({ imapUid: -1 })
+      .limit(1)
+      .next();
+    return typeof doc?.imapUid === 'number' ? doc.imapUid : null;
+  }
+
+  async listPendingAudit(limit = 20): Promise<EmailMessageRecord[]> {
+    const cap = Math.max(1, Math.min(limit, 50));
+    const docs = await this.col
+      .find({ $or: [{ auditNotifiedAt: null }, { auditNotifiedAt: { $exists: false } }] })
+      .sort({ receivedAt: 1 })
+      .limit(cap)
+      .toArray();
+    return docs.map(toRecord);
+  }
+}

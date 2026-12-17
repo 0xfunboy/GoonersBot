@@ -161,4 +161,55 @@ describe('passive page audit', () => {
       256_000 - Buffer.byteLength(html),
     );
   });
+
+  it('extracts headings and readable article/paper content and forwards it into formatPageAudit and summarizePageAudit', async () => {
+    const html = `
+      <html lang="en">
+        <head>
+          <title>Neural Deformable Optimizer (NeDO)</title>
+          <meta name="description" content="A learned optimizer for deformable robotic control." />
+        </head>
+        <body>
+          <nav>Home | About | Contact</nav>
+          <main>
+            <h1>Neural Deformable Optimizer</h1>
+            <h2>Abstract</h2>
+            <p>We introduce NeDO, a meta-learned physics optimizer enabling soft robotic actuation with secret apiKey=sk-secret-12345678901234567890.</p>
+            <h2>Method</h2>
+            <p>The policy predicts stress tensors across tetrahedral meshes under real-time closed-loop feedback.</p>
+          </main>
+          <footer>Copyright 2026</footer>
+        </body>
+      </html>
+    `;
+    fetchSafeRemoteBuffer.mockResolvedValue({
+      buffer: Buffer.from(html),
+      finalUrl: 'https://zhoujingyu.com/nedo/',
+      status: 200,
+      contentType: 'text/html',
+      headers: new Headers(),
+    });
+    const { PageScanner, summarizePageAudit } = await import('../src/search/pageScanner.js');
+    const { formatPageAudit } = await import('../src/search/groundingService.js');
+    const audit = await new PageScanner({
+      timeoutMs: 1_000,
+      maxBytes: 64_000,
+      userAgent: 'test',
+    }).audit('https://zhoujingyu.com/nedo/');
+
+    expect(audit).not.toBeNull();
+    expect(audit?.title).toBe('Neural Deformable Optimizer (NeDO)');
+    expect(audit?.headings).toEqual(['Neural Deformable Optimizer', 'Abstract', 'Method']);
+    expect(audit?.contentText).toContain('meta-learned physics optimizer');
+    expect(audit?.contentText).not.toContain('sk-secret-12345678901234567890');
+    expect(audit?.contentSource).toBe('html');
+
+    const formatted = formatPageAudit(audit!);
+    expect(formatted).toContain('READABLE PAGE CONTENT (html');
+    expect(formatted).toContain('tetrahedral meshes');
+
+    const summary = summarizePageAudit(audit!);
+    expect(summary).toContain('Neural Deformable Optimizer');
+    expect(summary).toContain('meta-learned physics optimizer');
+  });
 });

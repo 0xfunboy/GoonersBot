@@ -61,6 +61,7 @@ export class ReplyGenerationUnavailableError extends Error {
 
 export interface GenerateReplyInput {
   botUsername: string;
+  botDisplayName?: string;
   chatName: string | undefined;
   language: string;
   modeName: string;
@@ -96,6 +97,8 @@ export interface GenerateReplyInput {
   knowledge?: string | undefined;
   /** extracted content from attached/replied documents */
   documents?: string | undefined;
+  /** live allowlisted host hardware/sensor telemetry */
+  hostTelemetry?: string | undefined;
 }
 
 export interface GeneratedCandidates {
@@ -122,6 +125,7 @@ export class ResponseGenerator {
   async generate(input: GenerateReplyInput): Promise<GeneratedCandidates> {
     const system = buildGeneratorSystem({
       botUsername: input.botUsername,
+      ...(input.botDisplayName ? { botDisplayName: input.botDisplayName } : {}),
       chatName: input.chatName,
       language: input.language,
       modeName: input.modeName,
@@ -150,6 +154,7 @@ export class ResponseGenerator {
       ...(input.hostility ? { hostility: input.hostility } : {}),
       ...(input.knowledge ? { knowledge: input.knowledge } : {}),
       ...(input.documents ? { documents: input.documents } : {}),
+      ...(input.hostTelemetry ? { hostTelemetry: input.hostTelemetry } : {}),
     });
 
     const model = input.model ?? this.cfg.model;

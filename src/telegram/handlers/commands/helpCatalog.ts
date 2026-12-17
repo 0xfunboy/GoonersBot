@@ -521,19 +521,6 @@ export const COMMAND_HELP: Readonly<Record<string, CommandHelpDefinition>> = {
       'Diagnóstico admin de memoria social: conteos/lifecycle de facets, relaciones, bromas, normas y versión; los scores relacionales privados permanecen ocultos.',
     ),
   },
-  hardware: {
-    category: 'diagnostics',
-    usage: l(
-      '/hardware [cpu|sensori|dischi|tutto]',
-      '/hardware [cpu|sensors|disks|all]',
-      '/hardware [cpu|sensores|discos|all]',
-    ),
-    description: l(
-      'Mostra dati live allowlisted dell’host: hardware/CPU/RAM/GPU, sensori/temperature/ventole e storage. Nessun segreto o dato arbitrario del filesystem.',
-      'Show allowlisted live host facts: hardware/CPU/RAM/GPU, sensors/temperatures/fans, and storage. No secrets or arbitrary filesystem data.',
-      'Muestra datos live permitidos del host: hardware/CPU/RAM/GPU, sensores/temperaturas/ventiladores y almacenamiento. Sin secretos ni datos arbitrarios del filesystem.',
-    ),
-  },
   models: {
     category: 'diagnostics',
     usage: l('/models', '/models', '/models'),

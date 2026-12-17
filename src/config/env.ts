@@ -109,6 +109,7 @@ const envSchema = z.object({
   /** Optional self-hosted Telegram Bot API root, e.g. http://127.0.0.1:8081. */
   TELEGRAM_API_ROOT: optStr.pipe(z.string().url().optional()),
   BOT_USERNAME: z.string().default('GoonersBot'),
+  BOT_DISPLAY_NAME: z.string().default('Gooneuro'),
   // Durable ingress is acknowledged before slow handlers run. Keep the first rollout bounded so
   // one media job cannot starve unrelated conversations; increase only after measuring the host.
   TELEGRAM_INGRESS_CONCURRENCY: intFromString(4).refine(
@@ -210,10 +211,11 @@ const envSchema = z.object({
   CLOUDFLARE_ACCOUNT_ID: optStr,
   CLOUDFLARE_AI_MODEL: optStr,
 
-  // Embeddings (semantic RAG): default bge-m3 on local/Ollama OpenAI-compatible endpoint.
+  // Embeddings (semantic RAG): Gemini embeddings via GemRouter (primary + ordered fallback).
   EMBEDDINGS_ENABLED: boolFromString(true),
-  EMBEDDING_MODEL: z.string().default('bge-m3'),
-  EMBEDDING_DIM: intFromString(1024),
+  EMBEDDING_MODEL: z.string().default('gemini-embedding-2'),
+  EMBEDDING_FALLBACK_MODELS: z.string().default('gemini-embedding-001'),
+  EMBEDDING_DIM: intFromString(3072),
   EMBEDDING_BASE_URL: optStr,
   EMBEDDING_API_KEY: optStr,
   RAG_GROUP_TOPK: intFromString(6),
@@ -703,6 +705,27 @@ const envSchema = z.object({
   LINK_MEDIA_BWRAP_BIN: z.string().default('/usr/bin/bwrap'),
   LINK_MEDIA_PROXY: z.string().optional(),
   LINK_MEDIA_CACHE_TTL_DAYS: intFromString(30),
+
+  // Gooneuro Email Client (IMAP inbox polling + SMTP outbound + mandatory Telegram audit copy)
+  EMAIL_ENABLED: boolFromString(false),
+  EMAIL_ADDRESS: optStr,
+  EMAIL_DISPLAY_NAME: z.string().default('Gooneuro'),
+  EMAIL_IMAP_HOST: optStr,
+  EMAIL_IMAP_PORT: intFromString(993),
+  EMAIL_IMAP_SECURE: boolFromString(true),
+  EMAIL_IMAP_USER: optStr,
+  EMAIL_IMAP_PASS: optStr,
+  EMAIL_SMTP_HOST: optStr,
+  EMAIL_SMTP_PORT: intFromString(465),
+  EMAIL_SMTP_SECURE: boolFromString(true),
+  EMAIL_SMTP_USER: optStr,
+  EMAIL_SMTP_PASS: optStr,
+  EMAIL_POLL_INTERVAL_SECONDS: intFromString(120),
+  EMAIL_AUDIT_HANDLE: optStr,
+  EMAIL_AUDIT_CHAT_ID: z.preprocess(
+    (v) => (v === '' || v === undefined || v === null ? undefined : Number(v)),
+    z.number().int().optional(),
+  ),
 });
 
 export type Env = z.infer<typeof envSchema>;

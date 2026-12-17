@@ -7,26 +7,43 @@ import type { Services } from '../src/services/index.js';
 import { handleMessage } from '../src/telegram/handlers/message.js';
 
 describe('natural system information routing', () => {
-  it('answers an explicit addressed request before history, inference, and quota admission', async () => {
-    const report = vi.fn().mockResolvedValue('Sensori\n• Temperature: CPU 51.0 °C');
-    const admitConversation = vi.fn();
-    const getRecent = vi.fn();
+  it('routes hardware and temperature questions through the cognitive pipeline instead of deterministic short-circuit', async () => {
+    const report = vi.fn().mockResolvedValue('should-not-short-circuit');
+    const admitConversation = vi.fn().mockResolvedValue({ allowed: false, reason: 'quota' });
+    const addUserMessage = vi.fn().mockResolvedValue(undefined);
     const services = {
       initializeContext: vi.fn().mockResolvedValue(undefined),
       permissions: { checkAll: vi.fn().mockResolvedValue(true) },
       conversation: {
         isStarted: vi.fn().mockResolvedValue(true),
         isTrackingEnabled: vi.fn().mockResolvedValue(true),
-        getRecent,
+        getRecent: vi.fn().mockResolvedValue([]),
+        addUserMessage,
       },
       linkMedia: { enabled: false, autoRehostEnabled: false },
-      config: { linkMedia: { maxUrlsPerMessage: 2 } },
+      config: {
+        linkMedia: { maxUrlsPerMessage: 2 },
+        ambient: { enabled: false, minDomainScore: 0.5 },
+      },
+      storage: {
+        chats: { getLinkMedia: vi.fn().mockResolvedValue(false) },
+        botReplies: {
+          getRecent: vi.fn().mockResolvedValue([]),
+          getRecentFor: vi.fn().mockResolvedValue([]),
+        },
+      },
+      stt: { enabled: false },
       terms: {
         hasDeclined: vi.fn().mockResolvedValue(false),
         hasAccepted: vi.fn().mockResolvedValue(true),
       },
       isApproved: vi.fn().mockReturnValue(true),
       bypassesGroupPlan: vi.fn().mockReturnValue(false),
+      modes: { getActive: vi.fn().mockResolvedValue(null) },
+      getLanguage: vi.fn().mockResolvedValue('italian'),
+      localizer: new Localizer('italian'),
+      autoengage: { decide: vi.fn().mockResolvedValue({ shouldReply: true, reason: 'addressed' }) },
+      usage: { isUnderLimit: vi.fn().mockResolvedValue(true) },
       systemInfo: { report },
       quota: { admitConversation },
     } as unknown as Services;
@@ -53,16 +70,9 @@ describe('natural system information routing', () => {
       { services, env: {} as Env, botUsername: 'GooNeuroBot' },
     );
 
-    expect(report).toHaveBeenCalledWith({
-      chatId: -100,
-      scopes: ['hardware', 'sensors'],
-      operatorSession: false,
-    });
-    expect(reply).toHaveBeenCalledWith('Sensori\n• Temperature: CPU 51.0 °C', {
-      reply_parameters: { message_id: 77 },
-    });
-    expect(getRecent).not.toHaveBeenCalled();
-    expect(admitConversation).not.toHaveBeenCalled();
+    expect(report).not.toHaveBeenCalled();
+    expect(services.conversation.getRecent).toHaveBeenCalled();
+    expect(admitConversation).toHaveBeenCalled();
   });
 });
 
@@ -91,7 +101,10 @@ describe('over-limit link routing', () => {
         autoRehostEnabled: true,
         handleMessage: handleLink,
       },
-      config: { linkMedia: { maxUrlsPerMessage: 2 } },
+      config: {
+        linkMedia: { maxUrlsPerMessage: 2 },
+        ambient: { enabled: false, minDomainScore: 0.5 },
+      },
       storage: {
         chats: { getLinkMedia: vi.fn().mockResolvedValue(true) },
         botReplies: {

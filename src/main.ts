@@ -362,6 +362,9 @@ async function main(): Promise<void> {
     animeReleaseTick,
     learnNotifyTick,
     async () => services.kickAnimeArchiveWorker(),
+    async () => {
+      await services.email.pollInbox();
+    },
   );
   scheduler.start();
 

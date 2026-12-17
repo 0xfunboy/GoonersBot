@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { loadEnv } from '../src/config/env.js';
 import {
   resolveAnimeArchiveConfig,
+  resolveEmbeddingsConfig,
   resolveLLMConfig,
   resolveMiningLLMConfig,
 } from '../src/config/index.js';
@@ -238,5 +239,28 @@ describe('resolveLLMConfig', () => {
     expect(cfg.apiKey).toBe('dk');
     expect(cfg.model).toBe('deepseek-chat');
     expect(cfg.baseUrl).toBe('https://api.deepseek.com/v1');
+  });
+});
+
+describe('resolveEmbeddingsConfig', () => {
+  it('defaults to GemRouter Gemini embedding ladder (primary -> secondary, 3072 dims)', () => {
+    const cfg = resolveEmbeddingsConfig(loadEnv(base));
+    expect(cfg.model).toBe('gemini-embedding-2');
+    expect(cfg.fallbackModels).toEqual(['gemini-embedding-001']);
+    expect(cfg.dim).toBe(3072);
+  });
+
+  it('deduplicates fallback models and excludes the primary model', () => {
+    const cfg = resolveEmbeddingsConfig(
+      loadEnv({
+        ...base,
+        EMBEDDING_MODEL: 'gemini-embedding-2',
+        EMBEDDING_FALLBACK_MODELS: 'gemini-embedding-2, gemini-embedding-001, gemini-embedding-001',
+        EMBEDDING_DIM: '1536',
+      }),
+    );
+    expect(cfg.model).toBe('gemini-embedding-2');
+    expect(cfg.fallbackModels).toEqual(['gemini-embedding-001']);
+    expect(cfg.dim).toBe(1536);
   });
 });

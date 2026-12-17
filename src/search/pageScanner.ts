@@ -33,6 +33,10 @@ export interface PageAudit {
   contentType: string;
   bytes: number;
   title: string;
+  description?: string;
+  headings?: string[];
+  contentText?: string;
+  contentSource?: 'html' | 'jina_reader';
   quality: {
     score: number;
     title: boolean;
@@ -111,8 +115,15 @@ export function summarizePageAudit(audit: PageAudit): string {
   const observations = inspected.flatMap((source) =>
     source.observations.slice(0, 1).map((item) => `${source.url}: ${item.description}`),
   );
+  const contentPreview = audit.contentText ? audit.contentText.slice(0, 1_800) : '';
   return [
-    `Ho analizzato il sorgente pubblico di ${audit.finalUrl} (HTTP ${audit.status}) e ${inspected.length} risorse collegate.`,
+    `Ho analizzato la pagina ${audit.finalUrl} (HTTP ${audit.status}) e ${inspected.length} risorse collegate.`,
+    audit.title ? `Titolo: ${audit.title}` : null,
+    audit.description ? `Descrizione: ${audit.description}` : null,
+    audit.headings?.length ? `Sezioni principali: ${audit.headings.slice(0, 8).join(' | ')}` : null,
+    contentPreview
+      ? `Contenuto estratto (${audit.contentSource ?? 'html'}):\n${contentPreview}`
+      : null,
     quality.length
       ? `Qualità: ${quality.join('; ')}.`
       : 'Nei controlli statici di base non sono emerse carenze nei metadati e nella struttura esaminata.',
@@ -120,11 +131,13 @@ export function summarizePageAudit(audit: PageAudit): string {
       ? `Configurazione di sicurezza: ${audit.security.findings.slice(0, 5).join(' ')}`
       : 'Nei controlli sugli header e sui riferimenti HTTP non sono emerse anomalie.',
     ...observations.slice(0, 2),
-    'Questi sono indicatori osservati, non vulnerabilità dimostrate. Non ho verificato il codice server, il comportamento nel browser o la qualità complessiva del lavoro del developer.',
+    'Questi sono indicatori osservati, non vulnerabilità dimostrate. Non ho verificato il codice server o la sicurezza runtime.',
     ...(audit.coverage?.budgetExhausted || audit.coverage?.omittedCandidates
       ? ['La copertura è un campione limitato: altre risorse non sono state esaminate.']
       : []),
-  ].join('\n\n');
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 }
 
 /** Extract an explicit URL, or a bare public-looking domain such as `example.org` from a request. */
@@ -208,6 +221,48 @@ export class PageScanner {
       const visibleBody = $('body').clone();
       visibleBody.find('script,style,noscript').remove();
       const bodyText = normalizeText(visibleBody.text());
+      const headings = $('h1, h2, h3')
+        .toArray()
+        .map((el) => redactSecrets(normalizeText($(el).text())).slice(0, 140))
+        .filter(Boolean)
+        .filter((heading, index, arr) => arr.indexOf(heading) === index)
+        .slice(0, 20);
+      const extractReadable = (selector: 'main' | 'article' | 'body'): string => {
+        const root = $(selector).first();
+        if (!root.length) return '';
+        const clone = root.clone();
+        clone.find('script,style,noscript,svg,nav,footer,header').remove();
+        return normalizeText(clone.text());
+      };
+      let readableRaw = extractReadable('main');
+      if (readableRaw.length < 200) {
+        const articleRaw = extractReadable('article');
+        if (articleRaw.length > readableRaw.length) readableRaw = articleRaw;
+      }
+      if (readableRaw.length < 200) {
+        const bodyClean = extractReadable('body');
+        if (bodyClean.length > readableRaw.length) readableRaw = bodyClean;
+      }
+      if (readableRaw.length < 200 && bodyText.length > readableRaw.length) {
+        readableRaw = bodyText;
+      }
+      let contentText = redactSecrets(readableRaw).slice(0, 6_000);
+      let contentSource: 'html' | 'jina_reader' = 'html';
+      if (
+        contentText.length < 200 &&
+        !/\.(?:test|local|internal|invalid)$/i.test(finalUrl.hostname)
+      ) {
+        const jina = await fetchViaJinaReader(
+          finalUrl.toString(),
+          this.cfg.userAgent,
+          Math.min(8_000, this.cfg.timeoutMs),
+          scope.signal,
+        );
+        if (jina && jina.text.length >= 150) {
+          contentText = redactSecrets(jina.text).slice(0, 6_000);
+          contentSource = 'jina_reader';
+        }
+      }
       const mixedContentCount = $(
         'img[src],script[src],iframe[src],audio[src],video[src],source[src],link[rel~="stylesheet"][href]',
       )
@@ -293,6 +348,9 @@ export class PageScanner {
         contentType: result.contentType,
         bytes: result.buffer.byteLength,
         title,
+        ...(description ? { description: redactSecrets(description).slice(0, 500) } : {}),
+        ...(headings.length ? { headings } : {}),
+        ...(contentText ? { contentText, contentSource } : {}),
         quality: {
           score: qualityScore,
           title: Boolean(title),
@@ -388,7 +446,7 @@ export class PageScanner {
           $('meta[property="og:description"]').attr('content') ?? '',
           $('main').text() || $('article').text() || $('body').text(),
         ].join(' '),
-      ).slice(0, 1800);
+      ).slice(0, 4_500);
       let text = mainText;
       let finalTitle = title;
       if (text.length < 150) {
@@ -459,8 +517,9 @@ async function fetchViaJinaReader(
   if (
     !parsed ||
     (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
-    isBlockedNetworkAddress(parsed.hostname) ||
-    parsed.hostname === 'localhost'
+    parsed.hostname === 'localhost' ||
+    /\.(?:test|local|internal|invalid)$/i.test(parsed.hostname) ||
+    (typeof isBlockedNetworkAddress === 'function' && isBlockedNetworkAddress(parsed.hostname))
   ) {
     return null;
   }
@@ -488,7 +547,7 @@ async function fetchViaJinaReader(
       .replace(/^Markdown Content:.*$/m, '')
       .trim();
 
-    const text = normalizeText(clean).slice(0, 1800);
+    const text = normalizeText(clean).slice(0, 4_500);
     if (text.length < 50) return null;
 
     return {

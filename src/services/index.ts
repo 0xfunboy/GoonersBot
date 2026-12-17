@@ -88,6 +88,7 @@ import {
 } from '../integrations/index.js';
 import { CompanionArtifactStore } from '../companion/artifacts/store.js';
 import type { ReminderService } from '../companion/workflows/index.js';
+import { EmailService } from './email.js';
 
 export * from './permissions.js';
 export * from './terms.js';
@@ -101,6 +102,7 @@ export * from './modelRouter.js';
 export * from './groupQuota.js';
 export * from './systemInfo.js';
 export * from './selfKnowledge.js';
+export * from './email.js';
 export * from '../anime/index.js';
 export * from '../ambient/index.js';
 export * from '../capabilities/localDevelopmentService.js';
@@ -165,6 +167,7 @@ export class Services {
   readonly capabilities: CapabilityForge;
   readonly localDevelopment: LocalDevelopmentService;
   readonly paroliere: ParoliereService;
+  readonly email: EmailService;
   readonly gif: GifService = gifService;
   /** per-user, per-chat anti-spam cooldown for command invocations */
   readonly commandRateLimit: Cooldown;
@@ -241,6 +244,7 @@ export class Services {
       () => this.animeArchiveWorker.kick(),
     );
     this.systemInfo = new SystemInfoService(config, this.quota);
+    this.email = new EmailService(config.email, storage.emails, storage.users);
     this.linkMedia = new LinkMediaService(config.linkMedia, storage, this.media, this.quota);
     this.permissions = new PermissionService(
       storage,
@@ -521,6 +525,7 @@ export class Services {
       companionMemory: storage.companionMemory,
       integrations: () => this.integrations,
       localDevelopment: this.localDevelopment,
+      email: this.email,
       ...(this.workflows ? { workflows: this.workflows } : {}),
     });
     this.companionWork = new CompanionWorkService({
@@ -654,6 +659,8 @@ export class Services {
       },
       this.companionWork,
       storage.companionMemory,
+      this.systemInfo,
+      this.email,
     );
   }
 
@@ -715,6 +722,7 @@ export class Services {
       workflow: ready(Boolean(this.workflows), 'persistent schedules disabled'),
       companion_memory: { state: 'ready' },
       connected_service: ready(Boolean(this.integrations), 'Telegram connection not attached'),
+      email: ready(this.email.enabled, 'email client disabled or unconfigured'),
       code_work: ready(
         this.llm.capabilities.chat,
         'public repository reviewer unavailable; local execution requires configured workspace',
@@ -797,6 +805,7 @@ export class Services {
     });
     this.animeArchiveWorker.attachTelegramApi(api);
     this.companionWork.attachTelegramApi(api);
+    this.email.attachTelegramApi(api);
     this.workflows?.start();
   }
 

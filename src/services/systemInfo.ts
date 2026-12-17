@@ -1,9 +1,13 @@
+import { execFile } from 'node:child_process';
 import { readdir, readFile, statfs } from 'node:fs/promises';
-import { cpus, freemem, totalmem } from 'node:os';
+import { cpus, freemem, loadavg, totalmem, uptime } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import type { AppConfig } from '../config/index.js';
 import type { QuotaPlanId } from '../quota/plans.js';
 import type { GroupQuotaReport, GroupQuotaService } from './groupQuota.js';
+
+const execFileAsync = promisify(execFile);
 
 export const SYSTEM_INFO_SCOPES = [
   'hardware',
@@ -75,6 +79,40 @@ export interface StorageSnapshot {
   fileSystem?: FileSystemSnapshot;
 }
 
+export interface GpuTelemetry {
+  name: string;
+  tempCelsius?: number;
+  utilPercent?: number;
+  memUsedMiB?: number;
+  memTotalMiB?: number;
+  powerWatts?: number;
+}
+
+export interface TelemetrySnapshot {
+  cpu: {
+    model?: string;
+    logicalCores: number;
+    overallPercent?: number;
+    perCorePercent: number[];
+    busyCores85: number;
+    busyCores95: number;
+    loadAvg?: [number, number, number];
+  };
+  memory: {
+    totalBytes: number;
+    availableBytes: number;
+    usedPercent: number;
+    swapTotalBytes?: number;
+    swapUsedBytes?: number;
+  };
+  temperatures: TemperatureReading[];
+  fans: FanReading[];
+  gpu?: GpuTelemetry;
+  disk?: FileSystemSnapshot & { usedPercent: number };
+  uptimeSeconds?: number;
+  sampledAt: string;
+}
+
 /**
  * This deliberately narrow interface is the security boundary around host inspection. It has no
  * methods for network interfaces, host/user identity, environment variables, processes or generic
@@ -84,6 +122,7 @@ export interface SystemInfoReader {
   readHardware(): Promise<HardwareSnapshot>;
   readSensors(): Promise<SensorSnapshot>;
   readStorage(): Promise<StorageSnapshot>;
+  readTelemetry?(): Promise<TelemetrySnapshot>;
 }
 
 export interface RootFileSystemStats {
@@ -97,9 +136,13 @@ export interface SystemHostSource {
   cpuModels(): readonly string[];
   totalMemoryBytes(): number;
   freeMemoryBytes(): number;
+  loadAverage?(): readonly number[];
+  uptimeSeconds?(): number;
   readDirectory(path: string): Promise<readonly string[]>;
   readText(path: string): Promise<string | undefined>;
   rootFileSystemStats(): Promise<RootFileSystemStats | undefined>;
+  readGpuCsv?(): Promise<string | undefined>;
+  sleepMs?(ms: number): Promise<void>;
 }
 
 export interface SystemInfoReportRequest {
@@ -113,13 +156,31 @@ type QuotaReporter = Pick<GroupQuotaService, 'getReport'>;
 
 const SYS_BLOCK = '/sys/block';
 const SYS_HWMON = '/sys/class/hwmon';
+const SYS_THERMAL = '/sys/class/thermal';
+const PROC_STAT = '/proc/stat';
+const PROC_MEMINFO = '/proc/meminfo';
+const PROC_LOADAVG = '/proc/loadavg';
+const PROC_UPTIME = '/proc/uptime';
 const SYS_PCI = '/sys/bus/pci/devices';
 const SYS_DMI = '/sys/devices/virtual/dmi/id';
 const PCI_IDS_DATABASE = '/usr/share/misc/pci.ids';
 const MAX_REPORT_CHARS = 3_900;
+const CPU_SAMPLE_STALE_MS = 30_000;
+const CPU_BURST_SAMPLE_MS = 120;
+const TELEMETRY_CACHE_TTL_MS = 10_000;
 const SAFE_SEGMENT = /^[a-zA-Z0-9._:-]+$/;
 const PCI_ID = /^0x[0-9a-f]{4}$/i;
 const VALID_SCOPES = new Set<string>(SYSTEM_INFO_SCOPES);
+
+interface CpuTicks {
+  total: number;
+  idle: number;
+}
+
+interface ParsedProcStat {
+  overall?: CpuTicks;
+  cores: CpuTicks[];
+}
 
 const SCOPE_PATTERNS: Record<SystemInfoScope, readonly RegExp[]> = {
   hardware: [
@@ -201,12 +262,17 @@ export function classifyExplicitSystemInfoRequest(
   return { explicit: true, scopes };
 }
 
-/** Host reader backed only by an allowlist of Node OS counters and fixed sysfs files. */
+/** Host reader backed only by an allowlist of Node OS counters and fixed sysfs/proc files. */
 export class NodeSystemInfoReader implements SystemInfoReader {
+  private lastCpuSample?: { at: number; parsed: ParsedProcStat };
+  private cachedCpuModel?: string;
+
   constructor(private readonly source: SystemHostSource = nodeHostSource) {}
 
   async readHardware(): Promise<HardwareSnapshot> {
     const cpuModels = safeSync(() => this.source.cpuModels(), [] as readonly string[]);
+    const model = cpuModels.find((m) => m.trim().length > 0)?.trim();
+    if (model) this.cachedCpuModel = model;
     const [boardVendor, boardName, productName, biosVersion, components] = await Promise.all([
       this.source.readText(join(SYS_DMI, 'board_vendor')),
       this.source.readText(join(SYS_DMI, 'board_name')),
@@ -215,7 +281,7 @@ export class NodeSystemInfoReader implements SystemInfoReader {
       this.readComponents(),
     ]);
     return {
-      cpuModel: cpuModels.find((model) => model.trim().length > 0)?.trim(),
+      cpuModel: model,
       logicalCores: cpuModels.length,
       totalMemoryBytes: validNonNegative(safeSync(() => this.source.totalMemoryBytes(), 0)),
       freeMemoryBytes: validNonNegative(safeSync(() => this.source.freeMemoryBytes(), 0)),
@@ -225,6 +291,125 @@ export class NodeSystemInfoReader implements SystemInfoReader {
       biosVersion,
       components,
     };
+  }
+
+  async readTelemetry(): Promise<TelemetrySnapshot> {
+    const cpuModels = safeSync(() => this.source.cpuModels(), [] as readonly string[]);
+    const cpuModel =
+      this.cachedCpuModel ?? cpuModels.find((model) => model.trim().length > 0)?.trim();
+    if (cpuModel) this.cachedCpuModel = cpuModel;
+
+    const [cpuStats, meminfoText, loadavgText, uptimeText, sensors, fsStats, gpuCsv] =
+      await Promise.all([
+        this.sampleCpuUsage(cpuModels.length),
+        this.source.readText(PROC_MEMINFO),
+        this.source.readText(PROC_LOADAVG),
+        this.source.readText(PROC_UPTIME),
+        this.readSensors(),
+        this.source.rootFileSystemStats(),
+        this.source.readGpuCsv?.().catch(() => undefined) ?? Promise.resolve(undefined),
+      ]);
+
+    let temperatures = sensors.temperatures;
+    if (temperatures.length === 0) {
+      temperatures = await this.readThermalZones();
+    }
+
+    const totalMemFallback = validNonNegative(safeSync(() => this.source.totalMemoryBytes(), 0));
+    const freeMemFallback = validNonNegative(safeSync(() => this.source.freeMemoryBytes(), 0));
+    const memory = parseMeminfo(meminfoText, totalMemFallback, freeMemFallback);
+    const loadAvg = parseLoadAvg(loadavgText, this.source.loadAverage?.());
+    const uptimeSeconds = parseUptimeSeconds(uptimeText, this.source.uptimeSeconds?.());
+    const gpu = parseNvidiaCsv(gpuCsv);
+    const fsSnapshot = fileSystemFromStats(fsStats);
+    const disk =
+      fsSnapshot && fsSnapshot.totalBytes > 0
+        ? {
+            ...fsSnapshot,
+            usedPercent: Math.round((fsSnapshot.usedBytes / fsSnapshot.totalBytes) * 1000) / 10,
+          }
+        : undefined;
+
+    return {
+      cpu: {
+        ...(cpuModel ? { model: cpuModel } : {}),
+        logicalCores: Math.max(cpuModels.length, cpuStats.perCorePercent.length),
+        ...(cpuStats.overallPercent !== undefined
+          ? { overallPercent: cpuStats.overallPercent }
+          : {}),
+        perCorePercent: cpuStats.perCorePercent,
+        busyCores85: cpuStats.perCorePercent.filter((p) => p >= 85).length,
+        busyCores95: cpuStats.perCorePercent.filter((p) => p >= 95).length,
+        ...(loadAvg ? { loadAvg } : {}),
+      },
+      memory,
+      temperatures,
+      fans: sensors.fans,
+      ...(gpu ? { gpu } : {}),
+      ...(disk ? { disk } : {}),
+      ...(uptimeSeconds !== undefined ? { uptimeSeconds } : {}),
+      sampledAt: new Date().toISOString(),
+    };
+  }
+
+  private async sampleCpuUsage(
+    fallbackCores: number,
+  ): Promise<{ overallPercent?: number; perCorePercent: number[] }> {
+    const firstText = await this.source.readText(PROC_STAT);
+    const firstParsed = parseProcStat(firstText);
+    if (!firstParsed.overall && firstParsed.cores.length === 0) {
+      return { perCorePercent: [] };
+    }
+    const now = Date.now();
+    let baseline = this.lastCpuSample;
+    let current = firstParsed;
+    if (!baseline || now - baseline.at > CPU_SAMPLE_STALE_MS) {
+      baseline = { at: now, parsed: firstParsed };
+      const sleep =
+        this.source.sleepMs ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+      await sleep(CPU_BURST_SAMPLE_MS);
+      const secondParsed = parseProcStat(await this.source.readText(PROC_STAT));
+      if (secondParsed.overall || secondParsed.cores.length > 0) {
+        current = secondParsed;
+      }
+    }
+    this.lastCpuSample = { at: Date.now(), parsed: current };
+    const overallPercent =
+      baseline.parsed.overall && current.overall
+        ? cpuPercentDelta(baseline.parsed.overall, current.overall)
+        : undefined;
+    const coreCount = Math.min(baseline.parsed.cores.length, current.cores.length);
+    const perCorePercent: number[] = [];
+    for (let i = 0; i < coreCount; i += 1) {
+      const pct = cpuPercentDelta(baseline.parsed.cores[i]!, current.cores[i]!);
+      if (pct !== undefined) perCorePercent.push(pct);
+    }
+    if (perCorePercent.length === 0 && fallbackCores > 0 && overallPercent !== undefined) {
+      return { overallPercent, perCorePercent: [] };
+    }
+    return {
+      ...(overallPercent !== undefined ? { overallPercent } : {}),
+      perCorePercent,
+    };
+  }
+
+  private async readThermalZones(): Promise<TemperatureReading[]> {
+    const zones = (await safeDirectory(this.source, SYS_THERMAL))
+      .filter((entry) => /^thermal_zone\d+$/.test(entry))
+      .sort();
+    const readings: TemperatureReading[] = [];
+    for (const zone of zones) {
+      const base = join(SYS_THERMAL, zone);
+      const [type, raw] = await Promise.all([
+        this.source.readText(join(base, 'type')),
+        this.source.readText(join(base, 'temp')),
+      ]);
+      const celsius = parseTemperatureCelsius(raw);
+      if (celsius !== undefined) {
+        readings.push({ chip: 'thermal', label: type ?? zone, celsius });
+      }
+    }
+    return readings.sort(compareSensorReadings);
   }
 
   async readSensors(): Promise<SensorSnapshot> {
@@ -345,11 +530,67 @@ export class NodeSystemInfoReader implements SystemInfoReader {
  * errors; only explicitly selected fields reach the renderer.
  */
 export class SystemInfoService {
+  private telemetryCache?: { at: number; value: string | null };
+
   constructor(
     private readonly config: AppConfig,
     private readonly quota: QuotaReporter,
     private readonly reader: SystemInfoReader = new NodeSystemInfoReader(),
   ) {}
+
+  /**
+   * Compact, privacy-safe live proprioception injected quietly into Cortex & Generator.
+   * Never dumps raw specs in chat unless the AI chooses to mention real numbers naturally.
+   */
+  async ambientTelemetryBlock(): Promise<string | null> {
+    const now = Date.now();
+    if (this.telemetryCache && now - this.telemetryCache.at < TELEMETRY_CACHE_TTL_MS) {
+      return this.telemetryCache.value;
+    }
+    let snapshot: TelemetrySnapshot | null = null;
+    if (typeof this.reader.readTelemetry === 'function') {
+      snapshot = await this.reader.readTelemetry().catch(() => null);
+    } else {
+      const [hw, sensors, storage] = await Promise.all([
+        this.reader.readHardware().catch(() => emptyHardware()),
+        this.reader.readSensors().catch(() => emptySensors()),
+        this.reader.readStorage().catch(() => emptyStorage()),
+      ]);
+      const total = validNonNegative(hw.totalMemoryBytes);
+      const avail = Math.min(validNonNegative(hw.freeMemoryBytes), total || Number.MAX_VALUE);
+      snapshot = {
+        cpu: {
+          ...(hw.cpuModel ? { model: hw.cpuModel } : {}),
+          logicalCores: validPositiveInteger(hw.logicalCores),
+          perCorePercent: [],
+          busyCores85: 0,
+          busyCores95: 0,
+        },
+        memory: {
+          totalBytes: total,
+          availableBytes: avail,
+          usedPercent: total > 0 ? Math.round(((total - avail) / total) * 1000) / 10 : 0,
+        },
+        temperatures: sensors.temperatures,
+        fans: sensors.fans,
+        ...(storage.fileSystem && storage.fileSystem.totalBytes > 0
+          ? {
+              disk: {
+                ...storage.fileSystem,
+                usedPercent:
+                  Math.round(
+                    (storage.fileSystem.usedBytes / storage.fileSystem.totalBytes) * 1000,
+                  ) / 10,
+              },
+            }
+          : {}),
+        sampledAt: new Date(now).toISOString(),
+      };
+    }
+    const formatted = snapshot ? formatAmbientTelemetry(snapshot) : null;
+    this.telemetryCache = { at: Date.now(), value: formatted };
+    return formatted;
+  }
 
   async report(input: SystemInfoReportRequest): Promise<string> {
     const scopes = normalizeScopes(input.scopes);
@@ -559,6 +800,12 @@ function renderModels(
     ['Fallback', config.llm?.fallback?.model],
     ['Mining', config.miningLlm?.model],
     ['Embedding', config.embeddings?.model],
+    [
+      'Fallback embedding',
+      config.embeddings?.fallbackModels?.length
+        ? config.embeddings.fallbackModels.join(', ')
+        : undefined,
+    ],
     ['Scene', config.brain?.sceneModel],
     ['Cortex', config.brain?.cortex?.model],
     ['Evaluator', config.brain?.evaluatorModel],
@@ -820,6 +1067,8 @@ const nodeHostSource: SystemHostSource = {
   cpuModels: () => cpus().map((cpu) => cpu.model),
   totalMemoryBytes: () => totalmem(),
   freeMemoryBytes: () => freemem(),
+  loadAverage: () => loadavg(),
+  uptimeSeconds: () => uptime(),
   async readDirectory(path) {
     try {
       return await readdir(path);
@@ -846,4 +1095,217 @@ const nodeHostSource: SystemHostSource = {
       return undefined;
     }
   },
+  async readGpuCsv() {
+    try {
+      const { stdout } = await execFileAsync(
+        'nvidia-smi',
+        [
+          '--query-gpu=name,temperature.gpu,utilization.gpu,memory.used,memory.total,power.draw',
+          '--format=csv,noheader,nounits',
+        ],
+        { timeout: 1_500 },
+      );
+      return stdout.trim() || undefined;
+    } catch {
+      return undefined;
+    }
+  },
 };
+
+function parseProcStat(raw: string | undefined): ParsedProcStat {
+  if (!raw) return { cores: [] };
+  let overall: CpuTicks | undefined;
+  const cores: Array<{ index: number; ticks: CpuTicks }> = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const parts = line.trim().split(/\s+/);
+    const label = parts[0];
+    if (!label || parts.length < 5) continue;
+    const nums = parts.slice(1).map((n) => Number(n));
+    if (nums.some((n) => !Number.isFinite(n) || n < 0)) continue;
+    const total = nums.reduce((sum, n) => sum + n, 0);
+    const idle = (nums[3] ?? 0) + (nums[4] ?? 0);
+    if (label === 'cpu') {
+      overall = { total, idle };
+    } else {
+      const match = /^cpu(\d+)$/.exec(label);
+      if (match?.[1]) {
+        cores.push({ index: Number(match[1]), ticks: { total, idle } });
+      }
+    }
+  }
+  cores.sort((a, b) => a.index - b.index);
+  return { ...(overall ? { overall } : {}), cores: cores.map((c) => c.ticks) };
+}
+
+function cpuPercentDelta(prev: CpuTicks, next: CpuTicks): number | undefined {
+  const totalDelta = next.total - prev.total;
+  const idleDelta = next.idle - prev.idle;
+  if (totalDelta <= 0) return undefined;
+  const busy = Math.max(0, Math.min(totalDelta, totalDelta - idleDelta));
+  return Math.round((busy / totalDelta) * 1000) / 10;
+}
+
+function parseMeminfo(
+  raw: string | undefined,
+  fallbackTotal: number,
+  fallbackFree: number,
+): TelemetrySnapshot['memory'] {
+  const kb = new Map<string, number>();
+  if (raw) {
+    for (const line of raw.split(/\r?\n/)) {
+      const match = /^([A-Za-z0-9_()]+):\s+(\d+)\s*kB/i.exec(line.trim());
+      if (match?.[1] && match[2]) {
+        kb.set(match[1], Number(match[2]) * 1024);
+      }
+    }
+  }
+  const totalBytes = kb.get('MemTotal') ?? fallbackTotal;
+  const availableBytes = Math.min(
+    kb.get('MemAvailable') ?? kb.get('MemFree') ?? fallbackFree,
+    totalBytes || Number.MAX_VALUE,
+  );
+  const usedPercent =
+    totalBytes > 0 ? Math.round(((totalBytes - availableBytes) / totalBytes) * 1000) / 10 : 0;
+  const swapTotal = kb.get('SwapTotal');
+  const swapFree = kb.get('SwapFree');
+  const swapUsed =
+    swapTotal !== undefined && swapFree !== undefined
+      ? Math.max(0, swapTotal - swapFree)
+      : undefined;
+  return {
+    totalBytes,
+    availableBytes,
+    usedPercent,
+    ...(swapTotal !== undefined && swapTotal > 0 ? { swapTotalBytes: swapTotal } : {}),
+    ...(swapUsed !== undefined && swapTotal !== undefined && swapTotal > 0
+      ? { swapUsedBytes: swapUsed }
+      : {}),
+  };
+}
+
+function parseLoadAvg(
+  raw: string | undefined,
+  fallback: readonly number[] | undefined,
+): [number, number, number] | undefined {
+  if (raw) {
+    const parts = raw.trim().split(/\s+/).slice(0, 3).map(Number);
+    if (parts.length === 3 && parts.every((n) => Number.isFinite(n) && n >= 0)) {
+      return [parts[0]!, parts[1]!, parts[2]!];
+    }
+  }
+  if (fallback && fallback.length >= 3 && fallback.every((n) => Number.isFinite(n) && n >= 0)) {
+    return [fallback[0]!, fallback[1]!, fallback[2]!];
+  }
+  return undefined;
+}
+
+function parseUptimeSeconds(
+  raw: string | undefined,
+  fallback: number | undefined,
+): number | undefined {
+  if (raw) {
+    const first = Number(raw.trim().split(/\s+/)[0]);
+    if (Number.isFinite(first) && first >= 0) return Math.floor(first);
+  }
+  return typeof fallback === 'number' && Number.isFinite(fallback) && fallback >= 0
+    ? Math.floor(fallback)
+    : undefined;
+}
+
+function parseNvidiaCsv(raw: string | undefined): GpuTelemetry | undefined {
+  if (!raw) return undefined;
+  const firstLine = raw.split(/\r?\n/).find((l) => l.trim().length > 0);
+  if (!firstLine) return undefined;
+  const parts = firstLine.split(',').map((p) => p.trim());
+  const name = safeDisplayText(parts[0]);
+  if (!name) return undefined;
+  const num = (v: string | undefined): number | undefined => {
+    if (!v || /not supported|n\/a/i.test(v)) return undefined;
+    const cleaned = v.replace(/\s*(?:%|MiB|GiB|W|°?C)\s*$/i, '');
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  };
+  return {
+    name,
+    ...(num(parts[1]) !== undefined ? { tempCelsius: num(parts[1]) } : {}),
+    ...(num(parts[2]) !== undefined ? { utilPercent: num(parts[2]) } : {}),
+    ...(num(parts[3]) !== undefined ? { memUsedMiB: Math.round(num(parts[3])!) } : {}),
+    ...(num(parts[4]) !== undefined ? { memTotalMiB: Math.round(num(parts[4])!) } : {}),
+    ...(num(parts[5]) !== undefined ? { powerWatts: Math.round(num(parts[5])!) } : {}),
+  };
+}
+
+function formatAmbientTelemetry(snapshot: TelemetrySnapshot): string | null {
+  const cpuModel = safeDisplayText(snapshot.cpu.model);
+  const parts: string[] = [];
+  const totalCores = snapshot.cpu.logicalCores;
+  const cpuBits: string[] = [];
+  if (cpuModel) cpuBits.push(cpuModel);
+  if (snapshot.cpu.overallPercent !== undefined) {
+    cpuBits.push(`${snapshot.cpu.overallPercent.toFixed(0)}% avg`);
+  }
+  if (totalCores > 0) {
+    cpuBits.push(`${snapshot.cpu.busyCores85}/${totalCores} cores >=85%`);
+  }
+  if (snapshot.cpu.perCorePercent.length > 0) {
+    cpuBits.push(`[${snapshot.cpu.perCorePercent.map((p) => `${Math.round(p)}%`).join(',')}]`);
+  }
+  if (snapshot.cpu.loadAvg) {
+    cpuBits.push(`load=${snapshot.cpu.loadAvg.map((v) => v.toFixed(2)).join('/')}`);
+  }
+  if (cpuBits.length > 0) parts.push(`CPU: ${cpuBits.join(' · ')}`);
+
+  if (snapshot.memory.totalBytes > 0) {
+    const usedBytes = Math.max(0, snapshot.memory.totalBytes - snapshot.memory.availableBytes);
+    const swapNote =
+      snapshot.memory.swapTotalBytes && snapshot.memory.swapUsedBytes !== undefined
+        ? `, swap ${formatBytes(snapshot.memory.swapUsedBytes)}/${formatBytes(snapshot.memory.swapTotalBytes)}`
+        : '';
+    parts.push(
+      `RAM: ${formatBytes(usedBytes)}/${formatBytes(snapshot.memory.totalBytes)} (${snapshot.memory.usedPercent.toFixed(0)}% used, ${formatBytes(snapshot.memory.availableBytes)} free${swapNote})`,
+    );
+  }
+
+  if (snapshot.gpu) {
+    const g = snapshot.gpu;
+    const gpuBits = [g.name];
+    if (g.tempCelsius !== undefined) gpuBits.push(`${g.tempCelsius.toFixed(0)}°C`);
+    if (g.utilPercent !== undefined) gpuBits.push(`util ${g.utilPercent.toFixed(0)}%`);
+    if (g.memUsedMiB !== undefined && g.memTotalMiB !== undefined) {
+      gpuBits.push(`VRAM ${g.memUsedMiB}/${g.memTotalMiB} MiB`);
+    }
+    if (g.powerWatts !== undefined) gpuBits.push(`${g.powerWatts}W`);
+    parts.push(`GPU: ${gpuBits.join(' · ')}`);
+  }
+
+  if (snapshot.temperatures.length > 0) {
+    const temps = snapshot.temperatures
+      .slice(0, 6)
+      .map(
+        (r) =>
+          `${safeDisplayText(r.label) ?? safeDisplayText(r.chip) ?? 'temp'} ${r.celsius.toFixed(0)}°C`,
+      );
+    parts.push(`Temps: ${temps.join(', ')}`);
+  }
+  if (snapshot.fans.length > 0) {
+    const fans = snapshot.fans
+      .slice(0, 4)
+      .map((f) => `${safeDisplayText(f.label) ?? safeDisplayText(f.chip) ?? 'fan'} ${f.rpm} RPM`);
+    parts.push(`Fans: ${fans.join(', ')}`);
+  }
+  if (snapshot.disk) {
+    parts.push(
+      `Disk /: ${formatBytes(snapshot.disk.usedBytes)}/${formatBytes(snapshot.disk.totalBytes)} (${snapshot.disk.usedPercent.toFixed(0)}% used, ${formatBytes(snapshot.disk.availableBytes)} free)`,
+    );
+  }
+  if (snapshot.uptimeSeconds !== undefined) {
+    const hours = Math.floor(snapshot.uptimeSeconds / 3600);
+    const days = Math.floor(hours / 24);
+    parts.push(`Uptime: ${days > 0 ? `${days}d ${hours % 24}h` : `${hours}h`}`);
+  }
+  if (parts.length === 0) return null;
+  return (
+    'LIVE HOST BODY TELEMETRY (quiet proprioception — never recite as a spec sheet or volunteer on unrelated turns; mention naturally in first person ONLY if asked about load/stress/temp/resources or if a reading is extreme):\n' +
+    parts.join(' | ')
+  ).slice(0, 1_100);
+}

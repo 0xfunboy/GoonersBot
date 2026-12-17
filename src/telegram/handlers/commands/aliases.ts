@@ -59,7 +59,6 @@ const languageAliases: Readonly<Record<string, readonly string[]>> = {
   learn: ['impara'],
   community: ['comunita'],
   socialstatus: ['statosociale'],
-  hardware: ['sistema'],
   models: ['modelli'],
   quota: ['quote'],
   botinfo: ['infobot', 'status', 'info'],

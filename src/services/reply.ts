@@ -33,6 +33,8 @@ import type { AnimeArchivePreparationResult } from '../anime/archive/service.js'
 import type { AmbientRecallResult, AmbientRetriever } from '../ambient/retriever.js';
 import type { SocialStandingService } from '../social/standingService.js';
 import type { SelfKnowledgeService } from './selfKnowledge.js';
+import type { SystemInfoService } from './systemInfo.js';
+import type { EmailService } from './email.js';
 import { resolveStance } from '../social/stanceService.js';
 import type { ImageFinder } from '../media/imageFinder.js';
 import type { NewsService } from '../news/newsService.js';
@@ -701,6 +703,8 @@ export class ReplyService {
     private readonly visibleWork: VisibleWorkReader = { listVisible: async () => [] },
     private readonly companionWork?: CompanionWorkService,
     private readonly companionMemory?: CompanionMemoryService,
+    private readonly systemInfo?: SystemInfoService,
+    private readonly email?: EmailService,
   ) {
     this.evaluator = new TurnEvaluator(llm, {
       enabled: config.brain.evaluatorEnabled,
@@ -933,13 +937,16 @@ export class ReplyService {
       },
       'visual resolved',
     );
-    const [history, selfContext] = await Promise.all([
+    const [history, selfContext, hostTelemetry] = await Promise.all([
       this.conversation.getRecent(ctx.context.chatId, undefined, ctx.context.threadId ?? null),
       this.selfKnowledge.buildContext({
         chatId: ctx.context.chatId,
         message: transcribed.messageText ?? '',
         context: ctx.context,
       }),
+      this.systemInfo
+        ? this.systemInfo.ambientTelemetryBlock().catch(() => '')
+        : Promise.resolve(''),
     ]);
     const mentioned = ctx.context.mentionedHandles ?? [];
     const threadState = await this.threadTracker.track({
@@ -987,7 +994,7 @@ export class ReplyService {
     let runtimeThreadContext = [selfContext, threadState.promptBlock, projectMemory]
       .filter(Boolean)
       .join('\n\n');
-    const cognitiveContext = [selfContext, threadState.promptBlock, socialContext]
+    const cognitiveContext = [selfContext, hostTelemetry, threadState.promptBlock, socialContext]
       .filter(Boolean)
       .join('\n\n');
 
@@ -1083,6 +1090,7 @@ export class ReplyService {
       videoGeneration: this.video.enabled,
       translation: this.llm.capabilities.chat,
       tts: this.tts.enabled,
+      email: Boolean(this.email?.enabled),
       capabilityForge: this.capabilities.enabled,
     };
     const readiness = (
@@ -1107,6 +1115,7 @@ export class ReplyService {
       workflow: readiness(this.config.env.COMPANION_TASKS_ENABLED, 'persistent schedules disabled'),
       companion_memory: readiness(Boolean(this.companionMemory), 'scoped memory unavailable'),
       connected_service: readiness(Boolean(this.companionWork), 'Telegram connection unavailable'),
+      email: readiness(Boolean(capabilities.email), 'email client disabled'),
       code_work: readiness(
         this.llm.capabilities.chat,
         'public source reviewer needs chat model; local patch worker separately requires admin private workspace',
@@ -1147,13 +1156,6 @@ export class ReplyService {
         .map(
           (item) =>
             `${item.id}: ${item.description} Operations: ${item.operations.map((operation) => operation.id).join(', ')}.`,
-        ),
-      ...this.capabilities
-        .list()
-        .filter((item) => item.enabled)
-        .map(
-          (item) =>
-            `capability_forge installed recipe: command=${item.command}; id=${item.id}; ${item.description}. Select it with args.command="${item.command}"; no slash command is required.`,
         ),
     ];
     const visibleWork = await visibleWorkPromise;
@@ -2362,6 +2364,7 @@ export class ReplyService {
       try {
         gen = await this.generator.generate({
           botUsername: ctx.botUsername,
+          botDisplayName: this.config.env.BOT_DISPLAY_NAME,
           chatName: ctx.context.chatName,
           language: ctx.language,
           modeName: ctx.modeName,
@@ -2397,6 +2400,7 @@ export class ReplyService {
           ...(hostilityLine ? { hostility: hostilityLine } : {}),
           ...(knowledgeBlock ? { knowledge: knowledgeBlock } : {}),
           ...(documentContext ? { documents: documentContext } : {}),
+          ...(hostTelemetry ? { hostTelemetry } : {}),
         });
         candidates = gen.candidates;
         if (directCortexReply) {
@@ -2561,6 +2565,7 @@ export class ReplyService {
       log.info('default model refused - backstop to NSFW model');
       const ns = await this.generator.generate({
         botUsername: ctx.botUsername,
+        botDisplayName: this.config.env.BOT_DISPLAY_NAME,
         chatName: ctx.context.chatName,
         language: ctx.language,
         modeName: ctx.modeName,
@@ -2596,6 +2601,7 @@ export class ReplyService {
         ...(hostilityLine ? { hostility: hostilityLine } : {}),
         ...(knowledgeBlock ? { knowledge: knowledgeBlock } : {}),
         ...(documentContext ? { documents: documentContext } : {}),
+        ...(hostTelemetry ? { hostTelemetry } : {}),
       });
       if (ns.candidates.length > 0) {
         const r = rankCandidatesSafely(

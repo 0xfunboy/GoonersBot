@@ -19,8 +19,13 @@ import {
   type ResolvedAnimeMedia,
 } from './types.js';
 
-export const ANIMEUNITY_ORIGIN = 'https://animeunity.cx';
-export const ANIMEUNITY_PAGE_HOSTS = ['animeunity.cx', 'animeunity.co', 'animeunity.so'] as const;
+export const ANIMEUNITY_ORIGIN = 'https://animeunity.cv';
+export const ANIMEUNITY_PAGE_HOSTS = [
+  'animeunity.cv',
+  'animeunity.cx',
+  'animeunity.co',
+  'animeunity.so',
+] as const;
 export const ANIMEUNITY_PLAYER_HOSTS = ['vixcloud.co', 'vixcloud.cc'] as const;
 export const ANIMEUNITY_MEDIA_HOSTS = ['vixcloud.co', 'vixcloud.cc', 'vix-content.net'] as const;
 

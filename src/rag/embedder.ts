@@ -9,8 +9,10 @@ export interface Embedder {
   embed(texts: string[]): Promise<number[][]>;
 }
 
+const EMBEDDER_FAILURE_COOLDOWN_MS = 60_000;
+
 export class LLMEmbedder implements Embedder {
-  private disabledAfterError = false;
+  private retryAt = 0;
 
   constructor(
     private readonly llm: LLMProvider,
@@ -18,7 +20,7 @@ export class LLMEmbedder implements Embedder {
   ) {}
 
   get enabled(): boolean {
-    return this.cfg.enabled && !this.disabledAfterError && this.llm.capabilities.embeddings;
+    return this.cfg.enabled && Date.now() >= this.retryAt && this.llm.capabilities.embeddings;
   }
 
   async embed(texts: string[]): Promise<number[][]> {
@@ -27,8 +29,11 @@ export class LLMEmbedder implements Embedder {
       const vectors = await this.llm.embed(texts);
       return vectors.map((v) => (v.length === this.cfg.dim ? v : []));
     } catch (err) {
-      this.disabledAfterError = true;
-      log.warn({ err }, 'embedding endpoint unavailable; falling back to keyword retrieval');
+      this.retryAt = Date.now() + EMBEDDER_FAILURE_COOLDOWN_MS;
+      log.warn(
+        { err, cooldownMs: EMBEDDER_FAILURE_COOLDOWN_MS },
+        'embedding endpoint unavailable; cooling down before retry (falling back to keyword retrieval)',
+      );
       return [];
     }
   }

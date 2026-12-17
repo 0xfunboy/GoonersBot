@@ -13,6 +13,8 @@ export interface RunProcessOptions {
   input?: Buffer;
   /** capture stdout into a Buffer (otherwise stdout is ignored) */
   collectStdout?: boolean;
+  /** Optional child environment variables (defaults to parent process.env). */
+  env?: NodeJS.ProcessEnv;
   /** Cooperative cancellation; the child is killed before the promise rejects. */
   signal?: AbortSignal;
   /** Captured binary output is never silently truncated. Crossing this ceiling terminates the job. */
@@ -120,6 +122,7 @@ function runAdmittedProcess(
     const child = spawn(command.bin, command.args, {
       stdio: [opts.input ? 'pipe' : 'ignore', opts.collectStdout ? 'pipe' : 'ignore', 'pipe'],
       detached,
+      ...(opts.env ? { env: opts.env } : {}),
     });
     const killTree = (): void => {
       if (detached && child.pid !== undefined) {

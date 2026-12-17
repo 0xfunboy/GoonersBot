@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { loadEnv } from '../src/config/env.js';
-import { resolveLLMConfig } from '../src/config/index.js';
+import { resolveEmbeddingsConfig, resolveLLMConfig } from '../src/config/index.js';
+import { createEmbedder } from '../src/rag/embedder.js';
 import {
   createLLMProvider,
   createMiningLLMProvider,
@@ -731,5 +732,126 @@ describe('per-turn LLM metering', () => {
       });
     });
     expect(currentLlmUsage()).toBeUndefined();
+  });
+
+  it('tries the strongest Gemini embedding model first and falls back to the second on error', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T12:00:00.000Z'));
+    const calls: Array<{ url: string; model: string; dimensions?: number }> = [];
+    const vec = Array.from({ length: 3072 }, (_, idx) => (idx === 0 ? 1 : 0));
+    let primaryHealthy = false;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string | URL, init?: RequestInit) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          model: string;
+          dimensions?: number;
+        };
+        calls.push({ url: String(url), model: body.model, dimensions: body.dimensions });
+        if (body.model === 'gemini-embedding-2' && !primaryHealthy) {
+          return new Response(JSON.stringify({ error: { message: 'quota exhausted' } }), {
+            status: 429,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            object: 'list',
+            model: body.model,
+            data: [{ object: 'embedding', index: 0, embedding: vec }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }),
+    );
+
+    const env = loadEnv({
+      ...base,
+      LLM_PROVIDER: 'custom_openai_compatible',
+      LLM_BASE_URL: 'https://gemr.airewardrop.xyz',
+      LLM_API_KEY: 'key1',
+      LLM_MODEL: 'gemini-3.8-flash',
+      EMBEDDING_BASE_URL: 'https://gemr.airewardrop.xyz/v1',
+      EMBEDDING_MODEL: 'gemini-embedding-2',
+      EMBEDDING_FALLBACK_MODELS: 'gemini-embedding-001',
+      EMBEDDING_DIM: '3072',
+    });
+    const provider = createLLMProvider(resolveLLMConfig(env), resolveEmbeddingsConfig(env));
+    expect(provider.capabilities.embeddings).toBe(true);
+
+    // 1. Primary hits 429 -> falls back immediately to gemini-embedding-001
+    await expect(provider.embed!(['ciao'])).resolves.toEqual([vec]);
+    expect(calls).toEqual([
+      {
+        url: 'https://gemr.airewardrop.xyz/v1/embeddings',
+        model: 'gemini-embedding-2',
+        dimensions: 3072,
+      },
+      {
+        url: 'https://gemr.airewardrop.xyz/v1/embeddings',
+        model: 'gemini-embedding-001',
+        dimensions: 3072,
+      },
+    ]);
+
+    // 2. Inside 60s cooldown, next call goes straight to healthy fallback without retrying failed primary
+    await expect(provider.embed!(['secondo'])).resolves.toEqual([vec]);
+    expect(calls).toHaveLength(3);
+    expect(calls[2]?.model).toBe('gemini-embedding-001');
+
+    // 3. After cooldown expires and primary recovers, it switches back to gemini-embedding-2
+    primaryHealthy = true;
+    await vi.advanceTimersByTimeAsync(61_000);
+    await expect(provider.embed!(['terzo'])).resolves.toEqual([vec]);
+    expect(calls).toHaveLength(4);
+    expect(calls[3]?.model).toBe('gemini-embedding-2');
+  });
+
+  it('LLMEmbedder cools down temporarily on upstream outage instead of disabling forever', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T12:00:00.000Z'));
+    let shouldFail = true;
+    const llm = {
+      ...fakeLLM({}),
+      capabilities: {
+        chat: true,
+        vision: false,
+        transcription: false,
+        imageGeneration: false,
+        tts: false,
+        embeddings: true,
+      },
+      embed: vi.fn(async () => {
+        if (shouldFail) throw new Error('upstream 403');
+        return [[0.5, 0.5, 0.5]];
+      }),
+    };
+    const embedder = createEmbedder(llm, {
+      enabled: true,
+      baseUrl: 'https://gemr.airewardrop.xyz/v1',
+      apiKey: 'k',
+      model: 'gemini-embedding-2',
+      fallbackModels: ['gemini-embedding-001'],
+      dim: 3,
+      groupTopK: 6,
+      knowledgeTopK: 2,
+      newsTopK: 3,
+      minScore: 0.3,
+    });
+
+    await expect(embedder.embed(['test'])).resolves.toEqual([]);
+    expect(embedder.enabled).toBe(false);
+    expect(llm.embed).toHaveBeenCalledTimes(1);
+
+    // Still in cooldown -> skips calling LLM completely
+    await expect(embedder.embed(['ignored'])).resolves.toEqual([]);
+    expect(llm.embed).toHaveBeenCalledTimes(1);
+
+    // After cooldown expires -> retries cleanly and resumes
+    shouldFail = false;
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(embedder.enabled).toBe(true);
+    await expect(embedder.embed(['recovered'])).resolves.toEqual([[0.5, 0.5, 0.5]]);
+    expect(llm.embed).toHaveBeenCalledTimes(2);
   });
 });

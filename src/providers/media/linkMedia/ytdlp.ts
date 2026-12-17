@@ -258,6 +258,22 @@ function isRequestedFormatError(err: unknown): boolean {
   );
 }
 
+function shouldRetryWithoutCookies(cfg: YtdlpDownloadConfig, err: unknown): boolean {
+  if (!cleanOption(cfg.cookies) || cfg.signal?.aborted) return false;
+  if (!(err instanceof Error) || !err.message.startsWith('yt-dlp exited ')) return false;
+  const message = err.message.toLowerCase();
+  if (
+    /ffmpeg|no space|disk quota|permission denied|requested format|format is not available/.test(
+      message,
+    )
+  ) {
+    return false;
+  }
+  return /failed to parse json|jsondecodeerror|http error (?:401|403)|\b403 forbidden\b|empty media response|unable to extract|cookies? (?:are )?(?:invalid|expired)|login required|checkpoint_required|challenge_required/.test(
+    message,
+  );
+}
+
 function replaceYtdlpFormat(args: string[], format: string): string[] {
   const index = args.indexOf('-f');
   if (index < 0 || index + 1 >= args.length) {
@@ -654,8 +670,9 @@ export async function downloadWithYtdlp(
 
   let attemptCfg = cfg;
   let relaxedFormat = false;
-  // At most three subprocesses: normal, one relaxed-format retry, and one site-scoped browser
-  // impersonation retry. Either failure can occur first, so retain the successful fallback choice.
+  let droppedCookies = false;
+  // At most four subprocesses: normal, one cookie-less fallback, one relaxed-format retry, and one
+  // site-scoped browser impersonation retry. Either failure can occur first, so retain the successful fallback choice.
   for (;;) {
     const standardArgs = await buildYtdlpDownloadArgs(pageUrl, workdir, attemptCfg);
     const args = relaxedFormat
@@ -667,6 +684,15 @@ export async function downloadWithYtdlp(
       break;
     } catch (err) {
       log.debug({ err, url: safeUrlForLog(pageUrl) }, 'yt-dlp download failed');
+      if (!droppedCookies && shouldRetryWithoutCookies(attemptCfg, err)) {
+        droppedCookies = true;
+        log.debug(
+          { url: safeUrlForLog(pageUrl) },
+          'retrying yt-dlp without cookies after cookie/extractor failure',
+        );
+        attemptCfg = { ...attemptCfg, cookies: undefined };
+        continue;
+      }
       if (!relaxedFormat && isRequestedFormatError(err)) {
         relaxedFormat = true;
         log.debug({ url: safeUrlForLog(pageUrl) }, 'retrying yt-dlp with relaxed format selection');
@@ -722,15 +748,27 @@ export async function downloadManyWithYtdlp(
   };
 
   const first = await runAndDiscover(cfg);
+  let activeCfg = cfg;
+  let latest = first;
+  if (latest.error !== undefined && shouldRetryWithoutCookies(activeCfg, latest.error)) {
+    log.debug(
+      { url: safeUrlForLog(pageUrl) },
+      'retrying yt-dlp carousel without cookies after cookie/extractor failure',
+    );
+    activeCfg = { ...activeCfg, cookies: undefined };
+    const withoutCookies = await runAndDiscover(activeCfg);
+    if (withoutCookies.result) return withoutCookies.result;
+    latest = withoutCookies;
+  }
   const retryWithImpersonation =
-    first.error !== undefined && shouldRetryWithImpersonation(pageUrl, cfg, first.error);
+    latest.error !== undefined && shouldRetryWithImpersonation(pageUrl, activeCfg, latest.error);
   if (first.result && !retryWithImpersonation) return first.result;
   if (retryWithImpersonation) {
     log.debug(
       { url: safeUrlForLog(pageUrl) },
       'retrying yt-dlp carousel with site-scoped Chrome impersonation',
     );
-    const fallback = await runAndDiscover({ ...cfg, impersonate: 'chrome' });
+    const fallback = await runAndDiscover({ ...activeCfg, impersonate: 'chrome' });
     if (fallback.result) return fallback.result;
     // Do not discard entries successfully completed before the retryable failure if the fallback
     // itself cannot improve the batch.
@@ -738,7 +776,7 @@ export async function downloadManyWithYtdlp(
     if (fallback.error) throw fallback.error;
     return null;
   }
-  if (first.error) throw first.error;
+  if (latest.error) throw latest.error;
   return null;
 }
 
@@ -922,24 +960,38 @@ export async function snapshotStream(
   } catch {
     return null;
   }
-  const args = [
-    '--ignore-config',
-    '--no-warnings',
-    '--no-playlist',
-    '--playlist-items',
-    '1',
-    '-f',
-    'best[height<=720]/best',
-    '-g',
-  ];
-  appendNetworkArgs(args, cfg);
-  if (cfg.proxy) args.push('--proxy', cfg.proxy);
-  args.push(...(await cookieArgs(cfg.cookies, pageUrl, workdir)));
-  args.push(pageUrl);
+  const buildSnapshotArgs = async (runCfg: YtdlpDownloadConfig): Promise<string[]> => {
+    const args = [
+      '--ignore-config',
+      '--no-warnings',
+      '--no-playlist',
+      '--playlist-items',
+      '1',
+      '-f',
+      'best[height<=720]/best',
+      '-g',
+    ];
+    appendNetworkArgs(args, runCfg);
+    if (runCfg.proxy) args.push('--proxy', runCfg.proxy);
+    args.push(...(await cookieArgs(runCfg.cookies, pageUrl, workdir)));
+    args.push(pageUrl);
+    return args;
+  };
 
   let streamUrl: string;
   try {
-    const stdout = await runYtdlpCapture(cfg, args, workdir);
+    let stdout: string;
+    try {
+      stdout = await runYtdlpCapture(cfg, await buildSnapshotArgs(cfg), workdir);
+    } catch (err) {
+      if (!shouldRetryWithoutCookies(cfg, err)) throw err;
+      log.debug(
+        { url: safeUrlForLog(pageUrl) },
+        'retrying snapshot stream-url resolution without cookies after cookie/extractor failure',
+      );
+      const retryCfg = { ...cfg, cookies: undefined };
+      stdout = await runYtdlpCapture(retryCfg, await buildSnapshotArgs(retryCfg), workdir);
+    }
     const first = stdout
       .split('\n')
       .map((s) => s.trim())

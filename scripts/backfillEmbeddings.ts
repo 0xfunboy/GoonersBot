@@ -13,7 +13,7 @@ async function main(): Promise<void> {
   const embedder = createEmbedder(llm, config.embeddings);
   if (!embedder.enabled) {
     console.error(
-      'Embeddings unavailable: set EMBEDDINGS_ENABLED=true and configure bge-m3 /v1/embeddings.',
+      'Embeddings unavailable: set EMBEDDINGS_ENABLED=true and configure Gemini embeddings via GemRouter /v1/embeddings.',
     );
     process.exitCode = 1;
     return;

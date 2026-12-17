@@ -240,6 +240,7 @@ describe('AnimeUnity adapter', () => {
     expect(request.pathname).toBe('/api/search');
     expect(request.searchParams.get('q')).toBe('fixture series');
     expect(http.calls[0]?.request.allowedHosts).toEqual([
+      'animeunity.cv',
       'animeunity.cx',
       'animeunity.co',
       'animeunity.so',
@@ -297,11 +298,11 @@ describe('AnimeUnity adapter', () => {
     expect(series?.episodes[0]).toMatchObject({
       sourceId: '94129',
       number: '1',
-      canonicalUrl: 'https://animeunity.cx/anime/6467-super-cube/94129',
+      canonicalUrl: 'https://animeunity.cv/anime/6467-super-cube/94129',
     });
 
     const http = new FixtureHttpClient((url) => {
-      if (url.hostname === 'animeunity.cx') return inertiaHtml;
+      if (url.hostname === 'animeunity.cx' || url.hostname === 'animeunity.cv') return inertiaHtml;
       if (url.hostname === 'vixcloud.cc') {
         return `<script>
           window.masterPlaylist = { params: { 'token': 'm1', 'expires': '2000000000' }, url: 'https://vixcloud.cc/playlist/801098' };

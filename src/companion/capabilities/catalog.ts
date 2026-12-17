@@ -15,6 +15,7 @@ export const BUILTIN_CAPABILITY_IDS = [
   'workflow',
   'companion_memory',
   'connected_service',
+  'email',
   'code_work',
   'media_prompt',
   'image_gen',
@@ -29,6 +30,7 @@ export const BUILTIN_CAPABILITY_IDS = [
 export const CORTEX_CAPABILITY_IDS = [
   'companion_memory',
   'connected_service',
+  'email',
   'code_work',
   'data_analysis',
   'workflow',
@@ -246,6 +248,39 @@ const seeds: Record<BuiltinCapabilityId, ManifestSeed> = {
     outputKinds: ['text'],
     legacyProviderId: 'connected_service',
   },
+  email: {
+    description:
+      "Read, search or send email using Gooneuro's dedicated mailbox (every sent or received email is copied to the configured Telegram audit chat).",
+    examples: [
+      'controlla le ultime email',
+      'cerca nelle email il messaggio da Steam',
+      'manda una email a mario@example.com',
+    ],
+    operations: ['list', 'read', 'search', 'send'].map((id) =>
+      operation(
+        id,
+        `${id} Gooneuro mailbox messages`,
+        id === 'send' ? 'send' : 'read',
+        [],
+        id === 'send'
+          ? {
+              requiredReferents: ['recipient', 'subject', 'body'],
+              idempotency: 'effect_key',
+              retry: 'never_blindly',
+            }
+          : undefined,
+      ),
+    ),
+    adapterRisk: 'compute',
+    cortexVisible: true,
+    terminal: false,
+    requirements: ['configured email mailbox (IMAP/SMTP)'],
+    resourceClass: 'network',
+    defaultTimeoutMs: 30_000,
+    defaultMaxCalls: 2,
+    outputKinds: ['text'],
+    legacyProviderId: 'email',
+  },
   code_work: {
     description:
       'Review public GitHub repository sources and prepare an apply-checked patch without running repository code. For the configured local repository, authorized admin private chats can prepare patch/tests, inspect status/diff or cancel. No automatic apply or deployment.',
@@ -390,8 +425,13 @@ const seeds: Record<BuiltinCapabilityId, ManifestSeed> = {
   },
   page_scan: {
     groundsClaims: true,
-    description: 'Passively audit observable HTML, assets, quality and security headers.',
-    examples: ['analizza example.org', 'guarda il sorgente pubblico e commenta il sito'],
+    description:
+      "Read a public webpage's visible content (articles, papers, docs) and passively audit HTML, assets, quality and security headers.",
+    examples: [
+      'leggi questa pagina/paper e dimmi cosa ne pensi',
+      'analizza example.org',
+      'guarda il sorgente pubblico e commenta il sito',
+    ],
     operations: [
       operation('audit', 'Audit one bounded public page without exploitation.', 'read', [
         'scansiona questa pagina',
@@ -858,6 +898,7 @@ export function operationIdForInvocation(
   if (id === 'workflow') return intent;
   if (id === 'companion_memory') return intent || 'recall';
   if (id === 'connected_service') return intent || 'list';
+  if (id === 'email') return intent || 'list';
   if (id === 'code_work') return intent || 'status';
   if (id === 'data_analysis')
     return typeof args['operation'] === 'string' ? args['operation'] : 'summarize';

@@ -11,8 +11,10 @@ export const KNOWLEDGE_SEED: Seed[] = [
   // ---- project self-knowledge (exact-topic retrieval only) ----
   {
     key: 'goonerbot-project-identity',
-    topic: 'GoonersBot project identity',
+    topic: 'Gooneuro identity',
     aliases: [
+      'gooneuro',
+      'goneuro',
       'goonersbot',
       'gooneurobot',
       'chi ti ha creato',
@@ -24,8 +26,8 @@ export const KNOWLEDGE_SEED: Seed[] = [
       'goonerbot typescript',
       'sei scritto in typescript',
     ],
-    text: 'GoonersBot, presente su Telegram come GooNeuroBot, è stato creato e viene mantenuto da funboy. L’applicazione è scritta in TypeScript strict per Node.js ESM e usa MongoDB per la persistenza. Queste informazioni vanno usate solo quando qualcuno chiede esplicitamente del bot o del progetto.',
-    tags: ['goonerbot', 'project', 'identity'],
+    text: 'Gooneuro (handle Telegram @GooNeuroBot, basato sul progetto GoonersBot creato e mantenuto da funboy) è scritto in TypeScript strict per Node.js ESM e usa MongoDB per la persistenza. In chat riferisciti a te stesso come Gooneuro. Queste informazioni vanno usate solo quando qualcuno chiede esplicitamente di te o del progetto.',
+    tags: ['gooneuro', 'goonerbot', 'project', 'identity'],
     retrievalPolicy: 'explicit_alias',
     salience: 1,
   },

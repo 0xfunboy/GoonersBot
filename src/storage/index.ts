@@ -33,6 +33,7 @@ import { SocialStandingRepo } from './repositories/socialStanding.js';
 import { SocialQuestionsRepo } from './repositories/socialQuestions.js';
 import { AnimeArchiveRepo } from './repositories/animeArchive.js';
 import { BotAdminsRepo } from './repositories/botAdmins.js';
+import { EmailsRepo } from './repositories/emails.js';
 import { MongoSocialProfileStore } from '../social/mongoStore.js';
 import { UpdateInboxRepo } from './repositories/updateInbox.js';
 import { CompanionTaskRepository } from '../companion/tasks/repository.js';
@@ -85,6 +86,7 @@ export class Storage {
   readonly socialQuestions: SocialQuestionsRepo;
   readonly animeArchive: AnimeArchiveRepo;
   readonly botAdmins: BotAdminsRepo;
+  readonly emails: EmailsRepo;
   readonly socialProfiles: MongoSocialProfileStore;
   /** Durable Telegram ingress receipts used for deduplication and crash recovery. */
   readonly updateInbox: UpdateInboxRepo;
@@ -136,6 +138,7 @@ export class Storage {
     this.socialQuestions = new SocialQuestionsRepo(db);
     this.animeArchive = new AnimeArchiveRepo(db);
     this.botAdmins = new BotAdminsRepo(db);
+    this.emails = new EmailsRepo(db);
     this.socialProfiles = new MongoSocialProfileStore(db, this.memoryPrivacy);
     this.updateInbox = new UpdateInboxRepo(db);
     this.companionTasks = new CompanionTaskRepository(db);
@@ -247,6 +250,7 @@ export class Storage {
     await SocialQuestionsRepo.ensureIndexes(this.db);
     await AnimeArchiveRepo.ensureIndexes(this.db);
     await BotAdminsRepo.ensureIndexes(this.db);
+    await EmailsRepo.ensureIndexes(this.db);
     await MongoSocialProfileStore.ensureIndexes(this.db);
     await UpdateInboxRepo.ensureIndexes(this.db, this.env.TELEGRAM_INGRESS_RETENTION_DAYS);
     await CompanionTaskRepository.ensureIndexes(this.db);

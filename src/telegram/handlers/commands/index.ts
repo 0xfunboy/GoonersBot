@@ -30,7 +30,7 @@ import { profileCommand } from './profile.js';
 import { visionCommand } from './vision.js';
 import { capabilitiesCommand, learnCommand } from './capabilities.js';
 import { communityCommand, socialstatusCommand } from './community.js';
-import { botinfoCommand, hardwareCommand, modelsCommand, quotaCommand } from './systemInfo.js';
+import { botinfoCommand, modelsCommand, quotaCommand } from './systemInfo.js';
 import { animeCommand, followCommand, followingCommand, unfollowCommand } from './anime.js';
 import { adminCommand, adminsCommand, idCommand, unadminCommand } from './identity.js';
 import { delCommand } from './del.js';
@@ -86,7 +86,6 @@ export const commandHandlers: CommandSpec[] = [
   learnCommand,
   communityCommand,
   socialstatusCommand,
-  hardwareCommand,
   modelsCommand,
   quotaCommand,
   botinfoCommand,

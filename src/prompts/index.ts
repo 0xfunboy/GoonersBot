@@ -11,9 +11,14 @@ import type { StoredMessage } from '../storage/repositories/messages.js';
 const fmtDate = (d: Date): string => d.toISOString().replace('T', ' ').slice(0, 19) + ' UTC';
 
 // ---- 1. system identity ----
-export function buildIdentity(botUsername: string, chatName: string | undefined): string {
+export function buildIdentity(
+  botUsername: string,
+  chatName: string | undefined,
+  botDisplayName?: string,
+): string {
+  const displayName = botDisplayName?.trim() || botUsername;
   return [
-    `You are ${botUsername}, a character living inside the "${chatName ?? 'Gooners'}" Telegram group.`,
+    `You are ${displayName}, a character living inside the "${chatName ?? 'Gooners'}" Telegram group.`,
     'You are NOT an assistant and NOT ChatGPT dropped into a chat. You are a group-native gremlin who',
     'knows the group culture, the in-jokes and the people. You talk like a member, not a helpdesk.',
   ].join(' ');
@@ -88,6 +93,7 @@ export function buildModeSection(modeName: string, modeDescription: string): str
 // ---- system prompt assembly (mirrors get_reply_system_prompt) ----
 export function buildSystemPrompt(params: {
   botUsername: string;
+  botDisplayName?: string;
   chatName: string | undefined;
   language: string;
   modeName: string;
@@ -95,7 +101,7 @@ export function buildSystemPrompt(params: {
   nsfw?: boolean;
 }): string {
   return [
-    buildIdentity(params.botUsername, params.chatName),
+    buildIdentity(params.botUsername, params.chatName, params.botDisplayName),
     '',
     buildModeSection(params.modeName, params.modeDescription),
     '',

@@ -15,7 +15,6 @@ import { Cooldown } from '../../utils/rateLimit.js';
 import { childLogger } from '../../utils/logger.js';
 import { classifyMessage } from '../../ambient/classifier.js';
 import type { LinkMediaResult } from '../../services/linkMedia.js';
-import { classifyExplicitSystemInfoRequest } from '../../services/systemInfo.js';
 import { extractUrls, mediaUrlKey } from '../../providers/media/linkMedia/url.js';
 import { extractJokePremises } from '../../brain/repetitionGuard.js';
 import { ReplyGenerationUnavailableError } from '../../brain/responseGenerator.js';
@@ -377,32 +376,6 @@ export async function handleMessage(
     });
     const hasNonArchiveUrl = genericMediaUrls.length > 0;
     if (archiveHandled && !hasNonArchiveUrl) return;
-  }
-
-  // Host/model/quota inspection is a deterministic, allowlisted action. It is available only when
-  // an approved user explicitly addresses the bot, and exits before history, RAG, LLM admission or
-  // media quota. Do not persist the live report into conversational context.
-  if (
-    mediaUrls.length === 0 &&
-    message.messageText &&
-    !message.imageBuffer &&
-    !message.audioBuffer
-  ) {
-    const systemRequest = classifyExplicitSystemInfoRequest(message.messageText, addressed);
-    if (systemRequest.explicit) {
-      const report = await services.systemInfo.report({
-        chatId: context.chatId,
-        scopes: systemRequest.scopes,
-        operatorSession: bypassGroupPlan,
-      });
-      const replyTo = ctx.message?.message_id;
-      await ctx.reply(report, replyTo ? { reply_parameters: { message_id: replyTo } } : {});
-      log.info(
-        { chatId: context.chatId, scopes: systemRequest.scopes },
-        'explicit system information action served',
-      );
-      return;
-    }
   }
 
   // A recent unquoted answer becomes an addressed turn only after the answer evaluator binds it to

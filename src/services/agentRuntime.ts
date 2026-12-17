@@ -29,6 +29,7 @@ import type {
 import type { AnimeArchiveSource } from '../anime/archive/types.js';
 import type { ImageFinder } from '../media/imageFinder.js';
 import type { GroupQuotaService } from './groupQuota.js';
+import type { EmailService } from './email.js';
 import type { ImagePromptService, PreparedImagePrompt } from './imagePrompt.js';
 import type { PreparedVideoPrompt, VideoPromptService } from './videoPrompt.js';
 import type { CapabilityForge } from '../capabilities/forge.js';
@@ -233,6 +234,7 @@ export interface AgentRuntimeDependencies {
   companionMemory?: CompanionMemoryService;
   integrations?: () => IntegrationService | undefined;
   localDevelopment?: LocalDevelopmentService;
+  email?: EmailService;
 }
 
 /**
@@ -594,6 +596,7 @@ export class AgentRuntime {
     if (this.deps.workflows) add('workflow');
     if (this.deps.companionMemory) add('companion_memory');
     if (this.deps.integrations?.()) add('connected_service');
+    if (this.deps.email?.enabled) add('email', { maxCalls: 2, timeoutMs: 30_000 });
     if (
       this.deps.llm.capabilities.chat ||
       (this.deps.localDevelopment?.enabled && !input.context.isGroup)
@@ -668,6 +671,84 @@ export class AgentRuntime {
     const handlers = defineAgentTools({
       companion_memory: (ctx) => memoryOperation(this.deps.companionMemory, input, ctx),
       connected_service: (ctx) => connectedOperation(this.deps.integrations?.(), input, ctx),
+      email: async (toolCtx) => {
+        const emailSvc = this.deps.email;
+        if (!emailSvc || !emailSvc.enabled) {
+          return failedOutput('Email client is not configured or enabled.');
+        }
+        const op = stringArg(toolCtx, 'operation') || stringArg(toolCtx, 'intent') || 'list';
+        if (op === 'send') {
+          if (!input.allowCapabilityInstall) {
+            return failedOutput('Solo un bot admin può inviare email esterne dal mio indirizzo.');
+          }
+          if (!emailSvc.canSend) {
+            return failedOutput('Invio email SMTP non configurato.');
+          }
+          const to = stringArg(toolCtx, 'to') ?? '';
+          const subject = stringArg(toolCtx, 'subject') ?? '';
+          const body = stringArg(toolCtx, 'body') ?? stringArg(toolCtx, 'text') ?? '';
+          const inReplyTo = stringArg(toolCtx, 'inReplyTo') || undefined;
+          if (!to || !body) {
+            return failedOutput(
+              'Per inviare una email servono destinatario (args.to) e testo (args.body).',
+            );
+          }
+          const sent = await emailSvc.sendEmail({
+            to,
+            subject: subject || '(senza oggetto)',
+            text: body,
+            inReplyTo,
+          });
+          const msg = `Email inviata a ${sent.sentTo.join(', ')} (Message-ID: ${sent.messageId}). Copia audit Telegram ${sent.audited ? 'inviata' : 'accodata'}.`;
+          return textOutput(msg, msg);
+        }
+        if (op === 'read') {
+          const id = stringArg(toolCtx, 'id') ?? toolCtx.action.query?.trim() ?? '';
+          if (!id) return failedOutput('Indica l’ID dell’email da leggere.');
+          const msg = await emailSvc.read(id);
+          if (!msg) return failedOutput('Email non trovata.');
+          const bodyText = [
+            `[${msg.direction}] ${msg.subject}`,
+            `Da: ${msg.from}`,
+            `A: ${msg.to.join(', ') || '(nessuno)'}`,
+            `Data: ${msg.receivedAt.toISOString()}`,
+            `ID: ${msg._id}`,
+            '',
+            msg.textBody.slice(0, 6_000),
+          ].join('\n');
+          return textOutput(bodyText, `Email "${msg.subject}" (${msg.direction}) da ${msg.from}`);
+        }
+        if (op === 'search') {
+          const query =
+            stringArg(toolCtx, 'query') ?? toolCtx.action.query?.trim() ?? input.request;
+          const matches = await emailSvc.search(query, 8);
+          if (matches.length === 0) {
+            const msg = `Nessuna email trovata per "${query}".`;
+            return textOutput(msg, msg);
+          }
+          const bodyText = matches
+            .map(
+              (m) =>
+                `- [${m.direction}] ${m.receivedAt.toISOString()} | Da: ${m.from} | Oggetto: ${m.subject} | ID: ${m._id}\n  ${m.snippet}`,
+            )
+            .join('\n');
+          return textOutput(bodyText, `${matches.length} email trovate per "${query}".`);
+        }
+        const recent = await emailSvc.listRecent(10);
+        if (recent.length === 0) {
+          const msg = `${emailSvc.statusSummary()}\nNessuna email in archivio.`;
+          return textOutput(msg, msg);
+        }
+        const bodyText =
+          `${emailSvc.statusSummary()}\n` +
+          recent
+            .map(
+              (m) =>
+                `- [${m.direction}] ${m.receivedAt.toISOString()} | Da: ${m.from} | A: ${m.to.join(', ')} | Oggetto: ${m.subject} | ID: ${m._id}\n  ${m.snippet}`,
+            )
+            .join('\n');
+        return textOutput(bodyText, `${recent.length} email recenti nella casella.`);
+      },
       code_work: async (ctx) => {
         if (stringArg(ctx, 'intent') !== 'review')
           return codeOperation(this.deps.localDevelopment, input, ctx);

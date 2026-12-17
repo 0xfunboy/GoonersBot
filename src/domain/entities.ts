@@ -327,3 +327,21 @@ export interface UpdateInboxDoc {
   updatedAt: Date;
   completedAt?: Date | null;
 }
+
+export type EmailDirection = 'inbound' | 'outbound';
+
+export interface EmailMessageDoc {
+  direction: EmailDirection;
+  messageId: string;
+  imapUid?: number | undefined;
+  from: string;
+  to: string[];
+  cc?: string[] | undefined;
+  subject: string;
+  textBody: string;
+  snippet: string;
+  inReplyTo?: string | undefined;
+  receivedAt: Date;
+  auditNotifiedAt?: Date | null;
+  createdAt: Date;
+}

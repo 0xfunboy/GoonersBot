@@ -434,4 +434,78 @@ describe('SystemInfoService', () => {
     expect(report).toContain('non disponibile');
     expect(report).not.toMatch(/alice|10\.0\.0\.8|550e8400|private\.example|super-secret-key/);
   });
+
+  it('collects per-core CPU load, GPU metrics, temperatures and redacts telemetry context', async () => {
+    let statCall = 0;
+    const statSample1 = [
+      'cpu  1000 0 1000 8000 0 0 0 0 0 0',
+      'cpu0 100 0 0 900 0 0 0 0 0 0',
+      'cpu1 100 0 0 900 0 0 0 0 0 0',
+      'cpu2 100 0 0 900 0 0 0 0 0 0',
+      'cpu3 100 0 0 900 0 0 0 0 0 0',
+    ].join('\n');
+    const statSample2 = [
+      'cpu  1500 0 1000 8500 0 0 0 0 0 0',
+      'cpu0 200 0 0 900 0 0 0 0 0 0', // 100% busy
+      'cpu1 200 0 0 900 0 0 0 0 0 0', // 100% busy
+      'cpu2 110 0 0 990 0 0 0 0 0 0', // 10% busy
+      'cpu3 120 0 0 980 0 0 0 0 0 0', // 20% busy
+    ].join('\n');
+
+    const source: SystemHostSource = {
+      cpuModels: () => Array.from({ length: 4 }, () => 'Intel(R) Core(TM) i7-7700K'),
+      totalMemoryBytes: () => 16 * GiB,
+      freeMemoryBytes: () => 4 * GiB,
+      readDirectory: async (dirPath) => {
+        if (dirPath === '/sys/class/hwmon') return ['hwmon0'];
+        if (dirPath === '/sys/class/hwmon/hwmon0') return ['name', 'temp1_input', 'temp1_label'];
+        return [];
+      },
+      readText: async (filePath) => {
+        if (filePath === '/proc/stat') {
+          statCall += 1;
+          return statCall === 1 ? statSample1 : statSample2;
+        }
+        if (filePath === '/proc/meminfo') {
+          return 'MemTotal:       16777216 kB\nMemAvailable:    6291456 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n';
+        }
+        if (filePath === '/proc/loadavg') return '2.15 1.80 1.40 2/400 1234';
+        if (filePath === '/proc/uptime') return '7260.50 1000.00';
+        if (filePath === '/sys/class/hwmon/hwmon0/name') return 'coretemp';
+        if (filePath === '/sys/class/hwmon/hwmon0/temp1_label')
+          return 'Package id 0 /home/alice/secret';
+        if (filePath === '/sys/class/hwmon/hwmon0/temp1_input') return '67500';
+        return undefined;
+      },
+      blockDeviceSizeBytes: async () => undefined,
+      rootFileSystemStats: async () => ({
+        blockSize: 4096,
+        blocks: Math.floor((500 * GiB) / 4096),
+        availableBlocks: Math.floor((120 * GiB) / 4096),
+      }),
+      sleepMs: async () => undefined,
+      readGpuCsv: async () => 'NVIDIA GeForce RTX 3060, 58, 72 %, 6120 MiB, 12288 MiB, 118.4 W',
+    };
+
+    const reader = new NodeSystemInfoReader(source);
+    const telemetry = await reader.readTelemetry();
+    expect(telemetry.cpu.busyCores85).toBe(2);
+    expect(telemetry.cpu.busyCores95).toBe(2);
+    expect(telemetry.gpu?.name).toBe('NVIDIA GeForce RTX 3060');
+    expect(telemetry.gpu?.tempCelsius).toBe(58);
+
+    statCall = 0;
+    const quota = { getReport: vi.fn(async () => quotaReport()) };
+    const service = new SystemInfoService(appConfig(), quota, new NodeSystemInfoReader(source));
+    const block = await service.ambientTelemetryBlock();
+    expect(block).toContain('LIVE HOST BODY TELEMETRY');
+    expect(block).toContain('2/4 cores >=85%');
+    expect(block).toContain('RTX 3060');
+    expect(block).toContain('58°C');
+    expect(block).toContain('util 72%');
+    expect(block).toContain('VRAM 6120/12288 MiB');
+    expect(block).toContain('118W');
+    expect(block).toContain('68°C');
+    expect(block).not.toContain('/home/alice');
+  });
 });

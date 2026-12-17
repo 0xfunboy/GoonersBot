@@ -41,6 +41,8 @@ export interface OpenAICompatibleOptions {
   transcriptionModel: string | undefined;
   ttsModel: string | undefined;
   embeddingModel?: string | undefined;
+  embeddingFallbackModels?: string[] | undefined;
+  embeddingDim?: number | undefined;
   embeddingBaseUrl?: string | undefined;
   embeddingApiKey?: string | undefined;
   requestTimeoutMs: number;
@@ -161,6 +163,8 @@ export class OpenAICompatibleProvider implements LLMProvider {
   readonly name: string;
   readonly capabilities: ProviderCapabilities;
   protected readonly opts: OpenAICompatibleOptions;
+  private readonly embeddingCooldownUntil = new Map<string, number>();
+  private static readonly EMBEDDING_COOLDOWN_MS = 60_000;
 
   // Capability methods exist as own properties ONLY when configured, so callers can
   // feature-detect via `typeof provider.visionCompletion === 'function'`.
@@ -521,22 +525,23 @@ export class OpenAICompatibleProvider implements LLMProvider {
     );
   }
 
-  private async doEmbed(texts: string[]): Promise<number[][]> {
-    const model = this.opts.embeddingModel;
-    if (!model) throw new CapabilityUnavailableError('embeddings');
-    if (texts.length === 0) return [];
-    const baseUrl = (this.opts.embeddingBaseUrl ?? this.opts.baseUrl).replace(/\/+$/, '');
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    const apiKey = this.opts.embeddingBaseUrl
-      ? (nonEmpty(this.opts.embeddingApiKey) ?? this.opts.apiKey)
-      : this.opts.apiKey;
-    if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
+  private async requestEmbeddings(
+    baseUrl: string,
+    headers: Record<string, string>,
+    model: string,
+    texts: string[],
+    dimensions?: number,
+  ): Promise<number[][]> {
     return this.withTimedResponse(
       `${baseUrl}/embeddings`,
       {
         method: 'POST',
         headers,
-        body: JSON.stringify({ model, input: texts }),
+        body: JSON.stringify({
+          model,
+          input: texts,
+          ...(dimensions ? { dimensions } : {}),
+        }),
       },
       async (res, signal) => {
         if (!res.ok) {
@@ -544,9 +549,65 @@ export class OpenAICompatibleProvider implements LLMProvider {
           throw new Error(`embeddings failed (${res.status}): ${text.slice(0, 500)}`);
         }
         const json = await readResponseJson<EmbeddingsResponse>(res, signal);
-        return texts.map((_, i) => json.data?.[i]?.embedding ?? []);
+        const vectors = texts.map((_, i) => json.data?.[i]?.embedding ?? []);
+        if (vectors.some((v) => v.length === 0)) {
+          throw new Error(`embeddings returned empty vector for model ${model}`);
+        }
+        return vectors;
       },
     );
+  }
+
+  private async doEmbed(texts: string[]): Promise<number[][]> {
+    const primary = this.opts.embeddingModel;
+    if (!primary) throw new CapabilityUnavailableError('embeddings');
+    if (texts.length === 0) return [];
+    const baseUrl = (this.opts.embeddingBaseUrl ?? this.opts.baseUrl).replace(/\/+$/, '');
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const apiKey = this.opts.embeddingBaseUrl
+      ? (nonEmpty(this.opts.embeddingApiKey) ?? this.opts.apiKey)
+      : this.opts.apiKey;
+    if (apiKey) headers['Authorization'] = `Bearer ${apiKey}`;
+    const dimensions =
+      typeof this.opts.embeddingDim === 'number' && this.opts.embeddingDim > 0
+        ? this.opts.embeddingDim
+        : undefined;
+    const allModels = [
+      primary,
+      ...(this.opts.embeddingFallbackModels ?? []).filter((m) => Boolean(m) && m !== primary),
+    ];
+    const now = Date.now();
+    const available = allModels.filter((m) => (this.embeddingCooldownUntil.get(m) ?? 0) <= now);
+    const candidates = available.length > 0 ? available : allModels;
+    let lastError: unknown;
+    for (let i = 0; i < candidates.length; i += 1) {
+      const candidateModel = candidates[i]!;
+      try {
+        const vectors = await this.requestEmbeddings(
+          baseUrl,
+          headers,
+          candidateModel,
+          texts,
+          dimensions,
+        );
+        this.embeddingCooldownUntil.delete(candidateModel);
+        return vectors;
+      } catch (err) {
+        lastError = err;
+        this.embeddingCooldownUntil.set(
+          candidateModel,
+          Date.now() + OpenAICompatibleProvider.EMBEDDING_COOLDOWN_MS,
+        );
+        const nextModel = candidates[i + 1];
+        if (nextModel) {
+          log.warn(
+            { fromModel: candidateModel, nextModel, err },
+            'primary embedding model failed; trying fallback embedding model',
+          );
+        }
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
   }
 
   async jsonCompletion<T>(req: import('./types.js').JsonRequest<T>): Promise<T | null> {

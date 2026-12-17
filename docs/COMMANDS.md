@@ -2,7 +2,7 @@
 
 > GENERATED FILE — update `src/telegram/handlers/commands/helpCatalog.ts` or the command registry, then run `pnpm docs:commands`.
 
-Static commands: **59**. Capability Forge may install additional dynamic commands at runtime; use `/capabilities` for built-in readiness and installed recipes.
+Static commands: **58**. Capability Forge may install additional dynamic commands at runtime; use `/capabilities` for built-in readiness and installed recipes.
 
 Access model: `admin` means group administrator **or** bot admin; `bot admin` means either a bootstrap/root handle from `ADMIN_HANDLES` or a runtime grant persisted by immutable Telegram user ID; `learn admin` means bot admin or an immutable local-development admin ID. Except for `/start`, `/tos`/`/terms`, and `/help`, commands also pass through the approval gate.
 
@@ -287,13 +287,6 @@ Mostra le capacità naturali eseguibili, la readiness runtime e le recipe persis
 
 - **Accesso:** utente/chat approvata
 - **Alias registrati:** `/skills`, `/capacita`
-
-#### `/hardware [cpu|sensori|dischi|tutto]`
-
-Mostra dati live allowlisted dell’host: hardware/CPU/RAM/GPU, sensori/temperature/ventole e storage. Nessun segreto o dato arbitrario del filesystem.
-
-- **Accesso:** utente/chat approvata
-- **Alias registrati:** `/systeminfo`, `/sysinfo`, `/specs`, `/sistema`
 
 #### `/id [@utente|telegram-id] oppure reply + /id`
 
@@ -717,13 +710,6 @@ Show executable natural-language capabilities, runtime readiness, and persistent
 - **Access:** approved user/chat
 - **Registered aliases:** `/skills`, `/capacita`
 
-#### `/hardware [cpu|sensors|disks|all]`
-
-Show allowlisted live host facts: hardware/CPU/RAM/GPU, sensors/temperatures/fans, and storage. No secrets or arbitrary filesystem data.
-
-- **Access:** approved user/chat
-- **Registered aliases:** `/systeminfo`, `/sysinfo`, `/specs`, `/sistema`
-
 #### `/id [@user|telegram-id] or reply + /id`
 
 Show deterministic Telegram identity as YAML: raw numeric ID, username, and name. With no argument it shows you; as a reply it targets the replied author. No LLM is used.
@@ -1145,13 +1131,6 @@ Muestra capacidades ejecutables en lenguaje natural, disponibilidad del entorno 
 
 - **Acceso:** usuario/chat aprobado
 - **Alias registrados:** `/skills`, `/capacita`
-
-#### `/hardware [cpu|sensores|discos|all]`
-
-Muestra datos live permitidos del host: hardware/CPU/RAM/GPU, sensores/temperaturas/ventiladores y almacenamiento. Sin secretos ni datos arbitrarios del filesystem.
-
-- **Acceso:** usuario/chat aprobado
-- **Alias registrados:** `/systeminfo`, `/sysinfo`, `/specs`, `/sistema`
 
 #### `/id [@usuario|telegram-id] o respuesta + /id`
 

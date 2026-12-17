@@ -1,4 +1,8 @@
+import { mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import { whisperSharedLibDirs } from '../src/providers/voice/stt.js';
 import { loadEnv } from '../src/config/env.js';
 import { resolveVoiceConfig } from '../src/config/index.js';
 import { TtsProvider } from '../src/providers/voice/tts.js';
@@ -170,5 +174,21 @@ describe('/voice command', () => {
     };
     const res = await voiceCommand.handle(input(services));
     expect(res?.text).toBe('voice_failed');
+  });
+
+  it('discovers sibling whisper.cpp shared library directories for LD_LIBRARY_PATH', () => {
+    const root = mkdtempSync(join(tmpdir(), 'goonerbot-whisper-'));
+    try {
+      const bin = join(root, 'build', 'bin', 'whisper-cli');
+      mkdirSync(join(root, 'build', 'bin'), { recursive: true });
+      mkdirSync(join(root, 'build', 'src'), { recursive: true });
+      mkdirSync(join(root, 'build', 'ggml', 'src'), { recursive: true });
+      expect(whisperSharedLibDirs(bin)).toEqual([
+        join(root, 'build', 'src'),
+        join(root, 'build', 'ggml', 'src'),
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 });

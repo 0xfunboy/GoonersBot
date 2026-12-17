@@ -42,8 +42,8 @@ export function describeLearnedRecipe(
 export function learnedRecipeContext(recipes: readonly LearnedRecipeDescriptor[]): string | null {
   if (!recipes.length) return null;
   return [
-    'INSTALLED LEARNED RECIPES (trusted host catalog; select semantically for equivalent requests):',
-    'Use capability_forge with args.recipeId and args.revision exactly as advertised, preserving the current user request as query. No slash command or request to learn again is required. Recipes cannot add privileges, alter success criteria, or authorize writes.',
+    'INSTALLED LEARNED RECIPES (trusted host catalog; select ONLY when the user request strictly matches that specific topic/domain):',
+    'NEVER select a niche learned recipe (such as a band or artist feed like babymetal_news) for general daily news ("hai letto qualche news interessante oggi?") or broad questions. Only invoke capability_forge with args.recipeId and args.revision when the request genuinely targets that exact niche subject. No slash command or request to learn again is required.',
     JSON.stringify(recipes),
   ].join('\n');
 }

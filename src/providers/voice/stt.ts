@@ -1,6 +1,7 @@
+import { existsSync } from 'node:fs';
 import { writeFile, unlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { runProcessChecked } from '../../utils/process.js';
 import type { VoiceConfig } from '../../config/index.js';
@@ -100,12 +101,23 @@ export class SttProvider {
       '-np', // no progress prints
       '-nt', // no timestamps
     ];
+    const libDirs = whisperSharedLibDirs(this.cfg.whisperBin);
+    const ldLibraryPath = [...libDirs, process.env.LD_LIBRARY_PATH].filter(Boolean).join(':');
     const r = await runProcessChecked(
       this.cfg.whisperBin,
       args,
-      { timeoutMs: this.cfg.timeoutMs, collectStdout: true },
+      {
+        timeoutMs: this.cfg.timeoutMs,
+        collectStdout: true,
+        ...(ldLibraryPath ? { env: { ...process.env, LD_LIBRARY_PATH: ldLibraryPath } } : {}),
+      },
       'whisper',
     );
     return r.stdout.toString();
   }
+}
+
+export function whisperSharedLibDirs(whisperBin: string): string[] {
+  const buildDir = dirname(dirname(whisperBin));
+  return [join(buildDir, 'src'), join(buildDir, 'ggml', 'src')].filter((dir) => existsSync(dir));
 }

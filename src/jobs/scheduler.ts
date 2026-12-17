@@ -38,6 +38,8 @@ export class Scheduler {
     private readonly learnNotifyTick?: () => Promise<void>,
     /** Wakes the durable anime worker in case an enqueue raced the previous empty drain. */
     private readonly animeArchiveTick?: () => Promise<void>,
+    /** Polls Gooneuro's IMAP inbox and sends copies of inbound emails to Telegram audit chat. */
+    private readonly emailPollTick?: () => Promise<void>,
   ) {}
 
   start(): void {
@@ -105,11 +107,18 @@ export class Scheduler {
       const tick = this.animeArchiveTick;
       this.every(30_000, 5_000, () => this.safe('anime-archive', () => tick()));
     }
+    if (this.config.email?.canReceive && this.emailPollTick) {
+      const tick = this.emailPollTick;
+      this.every(this.config.email.pollIntervalSeconds * 1000, 30_000, () =>
+        this.safe('email-poll', () => tick()),
+      );
+    }
     log.info(
       {
         generatedImageAutopostEnabled: this.config.auto.generatedImageAutopostEnabled,
         animeFollowsEnabled: this.config.anime.follows.enabled,
         animeArchiveEnabled: this.config.animeArchive.enabled,
+        emailEnabled: Boolean(this.config.email?.enabled),
       },
       'scheduler started (cleanup + mining + feedback + autopost + anime releases)',
     );

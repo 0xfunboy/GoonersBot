@@ -58,6 +58,7 @@ export interface EmbeddingsConfig {
   baseUrl: string;
   apiKey: string | undefined;
   model: string;
+  fallbackModels: string[];
   dim: number;
   groupTopK: number;
   knowledgeTopK: number;
@@ -205,11 +206,15 @@ export function resolveEmbeddingsConfig(env: Env): EmbeddingsConfig {
       ? (env.DEEPSEEK_BASE_URL || PROVIDER_DEFAULT_BASE_URL.deepseek).replace(/\/+$/, '') +
         (env.DEEPSEEK_BASE_URL?.endsWith('/v1') ? '' : '/v1')
       : env.LLM_BASE_URL || PROVIDER_DEFAULT_BASE_URL[env.LLM_PROVIDER];
+  const fallbackModels = csv(env.EMBEDDING_FALLBACK_MODELS, []).filter(
+    (model, index, list) => model !== env.EMBEDDING_MODEL && list.indexOf(model) === index,
+  );
   return {
     enabled: env.EMBEDDINGS_ENABLED,
     baseUrl: (env.EMBEDDING_BASE_URL || fallbackBase || primaryBase).replace(/\/+$/, ''),
     apiKey: env.EMBEDDING_API_KEY ?? env.LLM_FALLBACK_API_KEY ?? env.LLM_API_KEY,
     model: env.EMBEDDING_MODEL,
+    fallbackModels,
     dim: env.EMBEDDING_DIM,
     groupTopK: env.RAG_GROUP_TOPK,
     knowledgeTopK: env.RAG_KNOWLEDGE_TOPK,
@@ -857,6 +862,67 @@ export function resolveLinkMediaConfig(env: Env): LinkMediaConfig {
   };
 }
 
+export interface EmailConfig {
+  enabled: boolean;
+  canReceive: boolean;
+  canSend: boolean;
+  address: string | undefined;
+  displayName: string;
+  imap: {
+    host: string | undefined;
+    port: number;
+    secure: boolean;
+    user: string | undefined;
+    pass: string | undefined;
+  };
+  smtp: {
+    host: string | undefined;
+    port: number;
+    secure: boolean;
+    user: string | undefined;
+    pass: string | undefined;
+  };
+  pollIntervalSeconds: number;
+  auditHandle: string | undefined;
+  auditChatId: number | undefined;
+}
+
+export function resolveEmailConfig(env: Env): EmailConfig {
+  const address = env.EMAIL_ADDRESS?.trim() || undefined;
+  const imapHost = env.EMAIL_IMAP_HOST?.trim() || undefined;
+  const imapUser = env.EMAIL_IMAP_USER?.trim() || address;
+  const imapPass = env.EMAIL_IMAP_PASS;
+  const smtpHost = env.EMAIL_SMTP_HOST?.trim() || undefined;
+  const smtpUser = env.EMAIL_SMTP_USER?.trim() || address;
+  const smtpPass = env.EMAIL_SMTP_PASS;
+  const canReceive = Boolean(env.EMAIL_ENABLED && address && imapHost && imapUser && imapPass);
+  const canSend = Boolean(env.EMAIL_ENABLED && address && smtpHost && smtpUser && smtpPass);
+  return {
+    enabled: Boolean(env.EMAIL_ENABLED && address && (canReceive || canSend)),
+    canReceive,
+    canSend,
+    address,
+    displayName: env.EMAIL_DISPLAY_NAME.trim() || env.BOT_DISPLAY_NAME || 'Gooneuro',
+    imap: {
+      host: imapHost,
+      port: env.EMAIL_IMAP_PORT,
+      secure: env.EMAIL_IMAP_SECURE,
+      user: imapUser,
+      pass: imapPass,
+    },
+    smtp: {
+      host: smtpHost,
+      port: env.EMAIL_SMTP_PORT,
+      secure: env.EMAIL_SMTP_SECURE,
+      user: smtpUser,
+      pass: smtpPass,
+    },
+    pollIntervalSeconds: Math.max(30, env.EMAIL_POLL_INTERVAL_SECONDS),
+    auditHandle: env.EMAIL_AUDIT_HANDLE?.trim() || undefined,
+    auditChatId: env.EMAIL_AUDIT_CHAT_ID,
+  };
+}
+
 export interface AppConfig {
   env: Env;
   imageBackend: 'comfyui' | 'stablediffusion';
@@ -876,6 +942,7 @@ export interface AppConfig {
   animeArchive: AnimeArchiveConfig;
   ambient: AmbientConfig;
   standing: SocialStandingConfig;
+  email: EmailConfig;
 }
 
 export function loadConfig(): AppConfig {
@@ -900,5 +967,6 @@ export function loadConfig(): AppConfig {
     animeArchive: resolveAnimeArchiveConfig(env),
     ambient: resolveAmbientConfig(env),
     standing: resolveSocialStandingConfig(env),
+    email: resolveEmailConfig(env),
   };
 }

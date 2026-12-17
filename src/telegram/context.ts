@@ -37,8 +37,9 @@ export function isBotAddressed(
   const mentionTag = `@${cleanBotUsername}`;
   const hasMention =
     text.toLowerCase().includes(mentionTag) ||
-    text.toLowerCase().includes('@goneurobot') ||
+    text.toLowerCase().includes('@gooneuro') ||
     text.toLowerCase().includes('@gooneurobot') ||
+    text.toLowerCase().includes('@goneurobot') ||
     text.toLowerCase().includes('@goonersbot');
   const repliedFrom = msg.reply_to_message?.from;
   const isMeId = ctx.me?.id !== undefined && repliedFrom?.id === ctx.me.id;

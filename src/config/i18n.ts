@@ -393,12 +393,6 @@ export const translations: TranslationMap = {
     russian: 'Проверить социальную память группы (админ)',
     spanish: 'Diagnostica la memoria social del grupo (admin)',
   },
-  hardware_description: {
-    italian: 'Mostra hardware, temperature, ventole e dischi consentiti',
-    english: 'Show allowlisted hardware, temperatures, fans, and disks',
-    russian: 'Показать разрешённые данные об оборудовании и датчиках',
-    spanish: 'Muestra hardware, temperaturas, ventiladores y discos permitidos',
-  },
   models_description: {
     italian: 'Mostra i nomi dei modelli configurati, senza endpoint o segreti',
     english: 'Show configured model names without endpoints or secrets',
@@ -1006,13 +1000,13 @@ export const translations: TranslationMap = {
   },
   botinfo_text: {
     italian:
-      'GoonersBot / GooNeuroBot — creato e mantenuto da funboy. È scritto in TypeScript strict per Node.js ESM. GemRouter è il gateway dei modelli gestito da funboy. Endpoint, credenziali e dettagli di rete non vengono esposti.',
+      'Gooneuro (@GooNeuroBot) — creato e mantenuto da funboy. È scritto in TypeScript strict per Node.js ESM. GemRouter è il gateway dei modelli gestito da funboy. Endpoint, credenziali e dettagli di rete non vengono esposti.',
     english:
-      'GoonersBot / GooNeuroBot — created and maintained by funboy. It is written in strict TypeScript for Node.js ESM. GemRouter is the model gateway managed by funboy. Endpoints, credentials, and network details are not exposed.',
+      'Gooneuro (@GooNeuroBot) — created and maintained by funboy. It is written in strict TypeScript for Node.js ESM. GemRouter is the model gateway managed by funboy. Endpoints, credentials, and network details are not exposed.',
     russian:
-      'GoonersBot / GooNeuroBot создан и поддерживается funboy. Он написан на строгом TypeScript для Node.js ESM. GemRouter — шлюз моделей под управлением funboy. Адреса, учётные данные и сетевые сведения не раскрываются.',
+      'Gooneuro (@GooNeuroBot) создан и поддерживается funboy. Он написан на строгом TypeScript для Node.js ESM. GemRouter — шлюз моделей под управлением funboy. Адреса, учётные данные и сетевые сведения не раскрываются.',
     spanish:
-      'GoonersBot / GooNeuroBot fue creado y es mantenido por funboy. Está escrito en TypeScript estricto para Node.js ESM. GemRouter es la puerta de enlace de modelos gestionada por funboy. No se exponen endpoints, credenciales ni datos de red.',
+      'Gooneuro (@GooNeuroBot) fue creado y es mantenido por funboy. Está escrito en TypeScript estricto para Node.js ESM. GemRouter es la puerta de enlace de modelos gestionada por funboy. No se exponen endpoints, credenciales ni datos de red.',
   },
   generated_image_autopost: {
     italian: 'Originale appena sfornata. Non fate i critici d’arte per finta.',

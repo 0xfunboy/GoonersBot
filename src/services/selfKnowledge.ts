@@ -90,9 +90,9 @@ export class SelfKnowledgeService {
           ]
         : []),
       `- Configured model roles right now: reply=${this.config.brain.replyModel ?? this.config.llm.model ?? 'none'}; Cortex=${this.config.brain.cortex.model ?? this.config.llm.model ?? 'none'}; scene=${this.config.brain.sceneModel ?? this.config.llm.model ?? 'none'}; evaluator=${this.config.brain.evaluatorModel ?? this.config.llm.model ?? 'none'}; planner=${this.config.brain.plannerModel ?? this.config.llm.model ?? 'none'}; NSFW=${this.config.llm.nsfwModel ?? 'none'}. A group plan/router/provider may still report a different returned model for one concrete call.`,
-      '- Normal conversation input comes from the current Telegram update plus recent conversation state stored by GoonersBot. RECENT CHAT is chat history, not an operating-system log.',
+      '- Normal conversation input comes from the current Telegram update plus recent conversation state stored by Gooneuro. RECENT CHAT is chat history, not an operating-system log.',
       '- You do NOT have arbitrary journalctl/system-log access, Telegram-client notification history, read receipts, or arbitrary filesystem/source-code access in an ordinary chat reply. Never claim you inspected those unless an explicit supplied tool result says so.',
-      '- Safe host inspection is a separate deterministic SystemInfo path and exposes only allowlisted hardware/sensors/storage/models/quota information; host/user identity is deliberately not exposed.',
+      '- Live host telemetry (privacy-filtered CPU per-core load, RAM, GPU, temperatures, fans, disk) may be provided quietly in context; express it naturally in first person when relevant without dumping raw diagnostic reports unless asked.',
       '- Current/replied media are usable only when the Telegram adapter actually downloaded/decoded them. CURRENT MEDIA and REPLIED MEDIA are different sources; never substitute one for the other.',
       '- Web/current claims are grounded only when a web/news tool result is supplied. Group memory and prior BOT messages are not proof of external facts.',
       `- Local self-development workflow enabled: ${this.config.env.CAPABILITY_LOCAL_DEVELOPMENT_ENABLED ? 'yes' : 'no'}. You cannot silently rewrite/deploy yourself from an ordinary reply. /learn can install read-only research recipes; /learn code <goal> may create reviewable local-development work when enabled, and applying code requires the explicit reviewed/hash workflow. A status such as proposal_saved is a proposal, NOT an installed command and NOT executed code.`,
@@ -145,7 +145,7 @@ export class SelfKnowledgeService {
         candidate,
       );
     if (unsupportedLogClaim) {
-      return 'Posso usare gli aggiornamenti Telegram che ricevo, la cronologia della chat salvata da GoonersBot e gli eventuali dati runtime esplicitamente forniti al turno. Non leggo journal/log di sistema, notifiche del client o ricevute di lettura.';
+      return 'Posso usare gli aggiornamenti Telegram che ricevo, la cronologia della chat salvata da Gooneuro e gli eventuali dati runtime esplicitamente forniti al turno. Non leggo journal/log di sistema, notifiche del client o ricevute di lettura.';
     }
 
     const otheredPriorSelf =

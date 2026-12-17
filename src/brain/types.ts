@@ -148,6 +148,7 @@ export type ProviderRequest =
   | 'workflow'
   | 'companion_memory'
   | 'connected_service'
+  | 'email'
   | 'code_work'
   | 'capability_forge';
 

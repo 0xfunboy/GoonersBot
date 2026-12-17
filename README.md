@@ -192,7 +192,9 @@ SCENE_MODEL=gemini-2.5-flash-lite
 REALISTIC_EVALUATOR_MODEL=gemini-2.5-flash-lite
 CORTEX_MODEL=gemini-2.5-flash-lite
 EMBEDDING_BASE_URL=https://gemr.airewardrop.xyz/v1
-EMBEDDING_MODEL=bge-m3
+EMBEDDING_MODEL=gemini-embedding-2
+EMBEDDING_FALLBACK_MODELS=gemini-embedding-001
+EMBEDDING_DIM=3072
 LLM_VISION_ENDPOINT_URL=https://gemr.airewardrop.xyz/v1/vision
 LLM_VISION_MODEL=minicpm-v4.5:8b
 # Every Free-group LLM stage uses this economy model instead of LLM_MODEL.
@@ -288,7 +290,7 @@ illegal, no doxxing. NSFW is opt-in per chat and meant for private, consenting a
 
 ## Commands
 
-GoonersBot currently registers **59 static slash commands**, plus any dynamic commands installed by
+GoonersBot currently registers **58 static slash commands**, plus any dynamic commands installed by
 Capability Forge. The complete reference is generated from the same command registry and detailed
 help catalog used by the runtime, so syntax, aliases and access requirements are not maintained in a
 second handwritten table.
@@ -373,7 +375,7 @@ run a compact Flash-Lite gate and chime in within their passive hourly allowance
 turns skip redundant scene/Cortex model calls but retain social memory, tools, style and final
 generation.
 
-Semantic RAG uses `EMBEDDING_MODEL` (default `bge-m3`, 1024 dimensions) through GemRouter's
+Semantic RAG uses `EMBEDDING_MODEL` (default `gemini-embedding-2`, falling back to `EMBEDDING_FALLBACK_MODELS` such as `gemini-embedding-001`, 3072 dimensions) through GemRouter's
 OpenAI-compatible `/v1/embeddings` endpoint. It helps group-memory retrieval, curated knowledge
 matching and news ranking when the wording is not an exact keyword match. If embeddings are
 unavailable or the vector dimension is wrong, the bot logs the failure and falls back to
