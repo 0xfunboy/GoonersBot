@@ -671,4 +671,64 @@ describe('yt-dlp final file discovery', () => {
     expect(mockedRun.mock.calls[0]?.[1]).toContain('--cookies');
     expect(mockedRun.mock.calls[1]?.[1]).not.toContain('--cookies');
   });
+
+  it('rotates through fallbackCookies jars on YouTube bot check before dropping cookies', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'goonerbot-ytdlp-'));
+    workdirs.push(dir);
+    const mockedRun = vi.mocked(runProcessChecked);
+    mockedRun.mockReset();
+    mockedRun
+      .mockRejectedValueOnce(
+        new Error(
+          `yt-dlp exited 1: ERROR: [youtube] h9qIdRM3eTE: Sign in to confirm you’re not a bot. Use --cookies-from-browser or --cookies for the authentication.`,
+        ),
+      )
+      .mockImplementationOnce(async () => {
+        await writeFile(join(dir, 'video.mp4'), Buffer.alloc(64, 1));
+        return { code: 0, stdout: Buffer.alloc(0), stderr: '' };
+      });
+
+    const result = await downloadWithYtdlp(
+      'https://www.youtube.com/watch?v=h9qIdRM3eTE',
+      dir,
+      config({
+        cookies: 'LOGIN_INFO=primary',
+        fallbackCookies: ['LOGIN_INFO=backup'],
+      }),
+    );
+    expect(result?.file).toBe(join(dir, 'video.mp4'));
+    expect(mockedRun).toHaveBeenCalledTimes(2);
+    expect(mockedRun.mock.calls[0]?.[1]).toContain('--cookies');
+    expect(mockedRun.mock.calls[1]?.[1]).toContain('--cookies');
+
+    // Falls back to anonymous mode only after all configured jars fail.
+    mockedRun.mockReset();
+    mockedRun
+      .mockRejectedValueOnce(
+        new Error(
+          `yt-dlp exited 1: ERROR: [youtube] h9qIdRM3eTE: Sign in to confirm you’re not a bot.`,
+        ),
+      )
+      .mockRejectedValueOnce(
+        new Error(
+          `yt-dlp exited 1: ERROR: [youtube] h9qIdRM3eTE: Sign in to confirm you’re not a bot.`,
+        ),
+      )
+      .mockImplementationOnce(async () => {
+        await writeFile(join(dir, 'video.mp4'), Buffer.alloc(64, 1));
+        return { code: 0, stdout: Buffer.alloc(0), stderr: '' };
+      });
+
+    const anonResult = await downloadWithYtdlp(
+      'https://www.youtube.com/watch?v=h9qIdRM3eTE',
+      dir,
+      config({
+        cookies: 'LOGIN_INFO=primary',
+        fallbackCookies: ['LOGIN_INFO=backup'],
+      }),
+    );
+    expect(anonResult?.file).toBe(join(dir, 'video.mp4'));
+    expect(mockedRun).toHaveBeenCalledTimes(3);
+    expect(mockedRun.mock.calls[2]?.[1]).not.toContain('--cookies');
+  });
 });

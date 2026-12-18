@@ -29,6 +29,8 @@ export interface YtdlpDownloadConfig {
   impersonate?: string | undefined;
   /** either a raw Cookie header string for the host, or a path to a Netscape cookies.txt file */
   cookies?: string | undefined;
+  /** Optional backup cookie jars/headers tried in order before falling back to anonymous mode. */
+  fallbackCookies?: readonly string[] | undefined;
   /** Content policy for initial/resolved URLs. Internal yt-dlp targets remain limited by host trust. */
   validateUrl?: ((url: URL) => void | Promise<void>) | undefined;
   /** bubblewrap binary used to force yt-dlp and its ffmpeg children through the guarded proxy */
@@ -269,7 +271,7 @@ function shouldRetryWithoutCookies(cfg: YtdlpDownloadConfig, err: unknown): bool
   ) {
     return false;
   }
-  return /failed to parse json|jsondecodeerror|http error (?:401|403)|\b403 forbidden\b|empty media response|unable to extract|cookies? (?:are )?(?:invalid|expired)|login required|checkpoint_required|challenge_required/.test(
+  return /failed to parse json|jsondecodeerror|http error (?:401|403)|\b403 forbidden\b|empty media response|unable to extract|cookies? (?:are )?(?:invalid|expired)|login required|checkpoint_required|challenge_required|sign in to confirm you.?re not a bot/.test(
     message,
   );
 }
@@ -671,8 +673,11 @@ export async function downloadWithYtdlp(
   let attemptCfg = cfg;
   let relaxedFormat = false;
   let droppedCookies = false;
-  // At most four subprocesses: normal, one cookie-less fallback, one relaxed-format retry, and one
-  // site-scoped browser impersonation retry. Either failure can occur first, so retain the successful fallback choice.
+  const remainingCookies = [...(cfg.fallbackCookies ?? [])].filter((item) =>
+    Boolean(cleanOption(item)),
+  );
+  // Bounded retries: alternates across fallback cookie jars first, then one cookie-less fallback,
+  // one relaxed-format retry, and one site-scoped browser impersonation retry.
   for (;;) {
     const standardArgs = await buildYtdlpDownloadArgs(pageUrl, workdir, attemptCfg);
     const args = relaxedFormat
@@ -685,10 +690,19 @@ export async function downloadWithYtdlp(
     } catch (err) {
       log.debug({ err, url: safeUrlForLog(pageUrl) }, 'yt-dlp download failed');
       if (!droppedCookies && shouldRetryWithoutCookies(attemptCfg, err)) {
+        const nextCookies = remainingCookies.shift();
+        if (nextCookies) {
+          log.warn(
+            { url: safeUrlForLog(pageUrl), remainingFallbacks: remainingCookies.length },
+            'configured cookie jar failed; retrying yt-dlp with alternate cookie jar',
+          );
+          attemptCfg = { ...attemptCfg, cookies: nextCookies };
+          continue;
+        }
         droppedCookies = true;
-        log.debug(
+        log.warn(
           { url: safeUrlForLog(pageUrl) },
-          'retrying yt-dlp without cookies after cookie/extractor failure',
+          'configured cookie jar failed (expired or consent-walled); retrying yt-dlp without cookies',
         );
         attemptCfg = { ...attemptCfg, cookies: undefined };
         continue;
@@ -750,15 +764,27 @@ export async function downloadManyWithYtdlp(
   const first = await runAndDiscover(cfg);
   let activeCfg = cfg;
   let latest = first;
-  if (latest.error !== undefined && shouldRetryWithoutCookies(activeCfg, latest.error)) {
-    log.debug(
-      { url: safeUrlForLog(pageUrl) },
-      'retrying yt-dlp carousel without cookies after cookie/extractor failure',
-    );
-    activeCfg = { ...activeCfg, cookies: undefined };
-    const withoutCookies = await runAndDiscover(activeCfg);
-    if (withoutCookies.result) return withoutCookies.result;
-    latest = withoutCookies;
+  const remainingCookies = [...(cfg.fallbackCookies ?? [])].filter((item) =>
+    Boolean(cleanOption(item)),
+  );
+  while (latest.error !== undefined && shouldRetryWithoutCookies(activeCfg, latest.error)) {
+    const nextCookies = remainingCookies.shift();
+    if (nextCookies) {
+      log.warn(
+        { url: safeUrlForLog(pageUrl), remainingFallbacks: remainingCookies.length },
+        'configured cookie jar failed; retrying yt-dlp carousel with alternate cookie jar',
+      );
+      activeCfg = { ...activeCfg, cookies: nextCookies };
+    } else {
+      log.warn(
+        { url: safeUrlForLog(pageUrl) },
+        'configured cookie jar failed (expired or consent-walled); retrying yt-dlp carousel without cookies',
+      );
+      activeCfg = { ...activeCfg, cookies: undefined };
+    }
+    const retried = await runAndDiscover(activeCfg);
+    if (retried.result) return retried.result;
+    latest = retried;
   }
   const retryWithImpersonation =
     latest.error !== undefined && shouldRetryWithImpersonation(pageUrl, activeCfg, latest.error);
@@ -980,17 +1006,32 @@ export async function snapshotStream(
 
   let streamUrl: string;
   try {
-    let stdout: string;
-    try {
-      stdout = await runYtdlpCapture(cfg, await buildSnapshotArgs(cfg), workdir);
-    } catch (err) {
-      if (!shouldRetryWithoutCookies(cfg, err)) throw err;
-      log.debug(
-        { url: safeUrlForLog(pageUrl) },
-        'retrying snapshot stream-url resolution without cookies after cookie/extractor failure',
-      );
-      const retryCfg = { ...cfg, cookies: undefined };
-      stdout = await runYtdlpCapture(retryCfg, await buildSnapshotArgs(retryCfg), workdir);
+    let stdout = '';
+    let snapCfg = cfg;
+    const remainingCookies = [...(cfg.fallbackCookies ?? [])].filter((item) =>
+      Boolean(cleanOption(item)),
+    );
+    for (;;) {
+      try {
+        stdout = await runYtdlpCapture(snapCfg, await buildSnapshotArgs(snapCfg), workdir);
+        break;
+      } catch (err) {
+        if (!shouldRetryWithoutCookies(snapCfg, err)) throw err;
+        const nextCookies = remainingCookies.shift();
+        if (nextCookies) {
+          log.warn(
+            { url: safeUrlForLog(pageUrl), remainingFallbacks: remainingCookies.length },
+            'configured cookie jar failed; retrying snapshot stream-url with alternate cookie jar',
+          );
+          snapCfg = { ...snapCfg, cookies: nextCookies };
+        } else {
+          log.warn(
+            { url: safeUrlForLog(pageUrl) },
+            'configured cookie jar failed (expired or consent-walled); retrying snapshot stream-url without cookies',
+          );
+          snapCfg = { ...snapCfg, cookies: undefined };
+        }
+      }
     }
     const first = stdout
       .split('\n')

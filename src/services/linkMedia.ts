@@ -129,6 +129,7 @@ export class LinkMediaService {
   private readonly tmpReady: Promise<void>;
   private readonly shutdownController = new AbortController();
   private readonly activeJobs = new Set<Promise<ProcessedUrlResult | null>>();
+  private readonly cookieRotationIndex = new Map<string, number>();
 
   constructor(
     private readonly cfg: LinkMediaConfig,
@@ -353,6 +354,24 @@ export class LinkMediaService {
     return true;
   }
 
+  private cookieRotationFor(
+    host: string,
+    advance: boolean,
+  ): { primary?: string; fallbacks: string[] } {
+    const raw = this.cookieFor(host);
+    const jars = parseCookieJars(raw);
+    if (jars.length === 0) return { fallbacks: [] };
+    if (jars.length === 1) return { primary: jars[0], fallbacks: [] };
+    const key = raw ?? host;
+    const current = this.cookieRotationIndex.get(key) ?? 0;
+    const start = current % jars.length;
+    if (advance) {
+      this.cookieRotationIndex.set(key, (start + 1) % jars.length);
+    }
+    const ordered = [...jars.slice(start), ...jars.slice(0, start)];
+    return { primary: ordered[0], fallbacks: ordered.slice(1) };
+  }
+
   private cookieFor(host: string): string | undefined {
     const fallback = this.cfg.cookies.default;
     if (hostMatches(host, 'instagram.com') || hostMatches(host, 'instagr.am'))
@@ -479,7 +498,7 @@ export class LinkMediaService {
     }
 
     const host = hostOf(url);
-    const cookies = this.cookieFor(host);
+    const cookies = this.cookieRotationFor(host, false).primary;
     const extractorCookies = await cookieHeaderForUrl(cookies, url);
     const extractorContext = {
       timeoutMs: this.cfg.timeoutMs,
@@ -687,6 +706,10 @@ export class LinkMediaService {
       if (item.via === 'ytdlp' || streamManifest) {
         // Video streams (YouTube, TikTok, Instagram, adult/cam, reddit video): download+merge with yt-dlp.
         if (!this.cfg.ytdlpAvailable) return { status: 'skipped' };
+        const cookieTarget = safeUrl(item.url);
+        const rotation = cookieTarget
+          ? this.cookieRotationFor(hostOf(cookieTarget), true)
+          : { fallbacks: [] };
         const ytcfg: YtdlpDownloadConfig = {
           ytdlpBin: this.cfg.ytdlpBin,
           ffmpegBin: this.cfg.ffmpegBin,
@@ -694,7 +717,8 @@ export class LinkMediaService {
           maxDurationSeconds: itemMaxDuration,
           timeoutMs: this.cfg.timeoutMs,
           proxy: this.cfg.proxy,
-          cookies: cookieForUrl(item.url, (targetHost) => this.cookieFor(targetHost)),
+          cookies: rotation.primary,
+          ...(rotation.fallbacks.length > 0 ? { fallbackCookies: rotation.fallbacks } : {}),
           userAgent: this.cfg.userAgent,
           referer: item.headers?.Referer ?? item.headers?.referer,
           jsRuntime: this.cfg.ytdlpJsRuntime,
@@ -843,8 +867,9 @@ export class LinkMediaService {
 
       const raw = join(workdir, `raw.${item.ext ?? 'bin'}`);
       const referer = post.webpageUrl || post.canonicalUrl || input.url.toString();
+      const mediaCookieUrl = safeUrl(item.url);
       const mediaCookie = await cookieHeaderForUrl(
-        cookieForUrl(item.url, (targetHost) => this.cookieFor(targetHost)),
+        mediaCookieUrl ? this.cookieRotationFor(hostOf(mediaCookieUrl), false).primary : undefined,
         item.url,
       );
       const downloaded = await downloadToFile(item.url, raw, {
@@ -1109,13 +1134,14 @@ function hostMatches(host: string, candidate: string): boolean {
   return Boolean(suffix) && (normalized === suffix || normalized.endsWith(`.${suffix}`));
 }
 
-function cookieForUrl(
-  value: string,
-  resolve: (host: string) => string | undefined,
-): string | undefined {
-  const url = safeUrl(value);
-  if (!url || (url.protocol !== 'http:' && url.protocol !== 'https:')) return undefined;
-  return resolve(hostOf(url));
+function parseCookieJars(raw: string | undefined): string[] {
+  const trimmed = raw?.trim();
+  if (!trimmed) return [];
+  if (trimmed.includes('=')) return [trimmed];
+  return trimmed
+    .split(',')
+    .map((entry) => entry.trim())
+    .filter(Boolean);
 }
 
 function safeForwardHeaders(headers?: Record<string, string>): Record<string, string> {

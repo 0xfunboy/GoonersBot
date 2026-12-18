@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 
 interface NetscapeCookie {
@@ -29,7 +30,14 @@ export async function cookieHeaderForUrl(
   // as a file path; an unreadable/missing file fails closed instead of leaking the path as a header.
   if (trimmed.includes('=')) return sanitizeRawCookieHeader(trimmed);
 
-  const jar = await readFile(trimmed, 'utf8').catch(() => null);
+  const filePath = trimmed.includes(',')
+    ? (trimmed
+        .split(',')
+        .map((entry) => entry.trim())
+        .filter(Boolean)
+        .find((candidate) => existsSync(candidate)) ?? trimmed.split(',')[0]!.trim())
+    : trimmed;
+  const jar = await readFile(filePath, 'utf8').catch(() => null);
   if (jar === null) return undefined;
 
   const nowSeconds = Math.floor(Date.now() / 1_000);
