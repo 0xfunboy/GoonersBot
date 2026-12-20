@@ -36,6 +36,7 @@ import { adminCommand, adminsCommand, idCommand, unadminCommand } from './identi
 import { delCommand } from './del.js';
 import { hallOfFameCommand } from './hallOfFame.js';
 import { paroliereCommand } from './paroliere.js';
+import { cruciverbaCommand } from './cruciverba.js';
 import { gifCommand } from './gif.js';
 import { registerCommandCatalog } from './aliases.js';
 
@@ -98,6 +99,7 @@ export const commandHandlers: CommandSpec[] = [
   unfollowCommand,
   followingCommand,
   paroliereCommand,
+  cruciverbaCommand,
   gifCommand,
 ];
 

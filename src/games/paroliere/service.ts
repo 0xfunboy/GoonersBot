@@ -40,13 +40,14 @@ export class ParoliereService {
       };
     }
 
-    const wordData = await generateCortexWord(this.llm, customTheme);
+    const usedWords = await this.repo.getUsedWords(chatId);
+    const wordData = await generateCortexWord(this.llm, customTheme, usedWords);
     const normalizedWord = normalizeItalianWord(wordData.word);
     const now = new Date();
 
     const game: ParoliereGameState = {
       chatId,
-      roundNumber: Date.now() % 10_000,
+      roundNumber: Date.now(),
       word: wordData.word,
       normalizedWord,
       category: wordData.category,

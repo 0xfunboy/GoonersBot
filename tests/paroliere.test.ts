@@ -319,4 +319,57 @@ describe('Paroliere Game Engine', () => {
     );
     expect(llmComment).toBe('Colpo da maestro! La R spacca il tabellone.');
   });
+
+  it('plays 30 consecutive rounds without repeating words in fallback mode', async () => {
+    const repo = new ParoliereRepository();
+    const service = new ParoliereService(repo);
+    const starter = { telegramId: 1001, userHandle: '@giocatore1' };
+    const seen = new Set<string>();
+
+    for (let i = 0; i < 30; i++) {
+      const round = await service.startRound(777, starter);
+      expect(seen.has(round.game.normalizedWord)).toBe(false);
+      seen.add(round.game.normalizedWord);
+      await repo.cancelActiveGame(777);
+    }
+
+    expect(seen.size).toBe(30);
+  });
+
+  it('retries LLM generation when the model returns an already-used word', async () => {
+    const { generateCortexWord } = await import('../src/games/paroliere/cortex.js');
+    const seenPrompts: string[] = [];
+    let calls = 0;
+    const fakeLlm = {
+      capabilities: { chat: true },
+      jsonCompletion: async (input: { prompt: string }) => {
+        seenPrompts.push(input.prompt);
+        calls += 1;
+        if (calls === 1) {
+          return {
+            word: 'TAVERNELLO',
+            category: 'Bevande',
+            difficulty: 'facile',
+            clues: [
+              'Indizio 1 abbastanza lungo',
+              'Indizio 2 abbastanza lungo',
+              'Indizio 3 abbastanza lungo',
+            ],
+          };
+        }
+        return {
+          word: 'SUBMARINO',
+          category: 'Trasporti',
+          difficulty: 'media',
+          clues: ['Naviga sotto il mare', 'Ha il periscopio', 'Sommergibile'],
+        };
+      },
+    } as unknown as LLMProvider;
+
+    const generated = await generateCortexWord(fakeLlm, undefined, ['TAVERNELLO', 'PIADINA']);
+    expect(calls).toBe(2);
+    expect(generated.word).toBe('SUBMARINO');
+    expect(seenPrompts[0]).toContain('TAVERNELLO');
+    expect(seenPrompts[0]).toContain('PIADINA');
+  });
 });

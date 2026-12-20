@@ -283,6 +283,12 @@ export const translations: TranslationMap = {
     russian: 'Словесная игра Парольере с таблицей лидеров',
     spanish: 'Juego de palabras Paroliere con clasificación',
   },
+  cruciverba_description: {
+    italian: 'Cruciverba AI con griglia JPG e classifica',
+    english: 'AI crossword puzzle with JPG grid and leaderboard',
+    russian: 'Кроссворд ИИ с JPG-сеткой и таблицей лидеров',
+    spanish: 'Crucigrama IA con cuadrícula JPG y clasificación',
+  },
   gif_description: {
     italian: 'Cerca GIF o converte media in GIF',
     english: 'Search GIFs or convert media to GIF',

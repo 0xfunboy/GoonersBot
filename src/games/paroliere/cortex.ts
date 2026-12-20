@@ -1,3 +1,4 @@
+import { randomInt } from 'node:crypto';
 import { z } from 'zod';
 import type { LLMProvider } from '../../providers/llm/types.js';
 import type { ParoliereGameWord, ParoliereIntent, ParoliereCommentaryContext } from './types.js';
@@ -245,61 +246,138 @@ export function classifyParoliereIntent(
   return { type: 'assistant_message' };
 }
 
+const RANDOM_PAROLIERE_DOMAINS: readonly string[] = [
+  'cucina regionale italiana e ingredienti',
+  'scienza, fisica e scoperte moderne',
+  'cinema cult, registi e generi',
+  'musica, strumenti e concerti',
+  'sport, atletica e stadi',
+  'animali rari e biodiversità',
+  'oggetti della casa e vita quotidiana',
+  'storia antica, imperi e invenzioni',
+  'informatica, hardware e videogioco',
+  'geografia, isole, montagne e metropoli',
+  'mestieri artigiani e professioni',
+  'mitologia greca, romana e norrena',
+  'natura, fenomeni meteo e botanica',
+  'trasporti, aviazione e navigazione',
+  'astronomia, pianeti e missioni spaziali',
+  'architettura, monumenti e design',
+  'medicina, corpo umano e psicologia',
+  'economia, finanza e commercio',
+  'teatro, fumetti e letteratura',
+  'moda, tessuti e accessori',
+  'enologia, caffè, cocktail e bevande',
+  'montagna, campeggio ed escursionismo',
+  'mare, pesca e creature abissali',
+  'giochi da tavolo, carte e rompicapi',
+  'fotografia, ottica e stampa',
+  'giardinaggio, alberi e spezie',
+  'burocrazia, tribunali e politica',
+  'viaggi in treno, alberghi e valigie',
+  'folklore italiano, sagre e feste popolari',
+  'edilizia, attrezzi e fai da te',
+  'chimica, minerali e metalli',
+  'scuola, università ed esami',
+  'animali domestici e veterinaria',
+  'palestra, fitness e nutrizione',
+  'spazio digitale, social media e meme',
+  'orologeria, meccanica e motori',
+  'pasticceria, gelateria e colazioni',
+  'archeologia, fossili e dinosauri',
+  'linguistica, dialetti e modi di dire',
+  'sicurezza, serrature e investigazione',
+  'agricoltura, vendemmia e trattori',
+  'energia, elettricità e ambiente',
+];
+
+const INITIAL_LETTER_POOL = 'AAACCCBBBDDDEEEFFFGGGIILLLMMMNNNOOOPPPQRSSSTTTUVZ';
+
 /**
  * Generates an indeterminate, creative Italian word + funny category + 3 progressive clues
- * using Cortex LLM. Falls back seamlessly to curated words if LLM is unavailable or times out.
+ * using Cortex LLM, strictly avoiding previously played words. Falls back to the expanded
+ * non-repeating curated bank if LLM is unavailable or times out.
  */
 export async function generateCortexWord(
   llm?: LLMProvider,
   themeHint?: string,
+  excludeWords: readonly string[] = [],
 ): Promise<ParoliereGameWord> {
+  const normalizedExcludes = [
+    ...new Set(excludeWords.map((w) => normalizeCandidateWord(w)).filter(Boolean)),
+  ];
+  const usedSet = new Set(normalizedExcludes);
+
   if (!llm || !llm.capabilities.chat) {
-    return getRandomCuratedWord();
+    return getRandomCuratedWord(usedSet);
   }
 
-  const prompt = themeHint
-    ? `Inventa una parola italiana simpatica e non banale per il gioco "Il Paroliere", ispirata a questo tema o richiesta: "${themeHint}".`
-    : `Genera una parola italiana comune o di cultura pop/folklore/cucina/meme (da 5 a 14 lettere) per il gioco "Il Paroliere". Deve essere divertente, imprevedibile e indovinabile.`;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const domain =
+      themeHint?.trim() || RANDOM_PAROLIERE_DOMAINS[randomInt(RANDOM_PAROLIERE_DOMAINS.length)]!;
+    const startLetter = INITIAL_LETTER_POOL[randomInt(INITIAL_LETTER_POOL.length)]!;
+    const targetLen = 5 + randomInt(9); // 5..13
+    const recentBanned = [...usedSet].slice(0, 120);
 
-  try {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 4_000);
+    const promptLines = [
+      themeHint
+        ? `Inventa una parola italiana originale e non banale per il gioco "Il Paroliere", ispirata a questo tema: "${domain}".`
+        : `Inventa una parola italiana originale dal dominio "${domain}". Preferibilmente inizia con la lettera "${startLetter}" e ha circa ${targetLen} lettere (tra 5 e 14).`,
+      'Sii creativo e imprevedibile: evita cliché e parole già viste di recente.',
+      ...(recentBanned.length > 0
+        ? [`PAROLE VIETATE (GIÀ USATE, NON RIPETERE MAI): ${recentBanned.join(', ')}.`]
+        : []),
+    ];
 
-    const result = await llm.jsonCompletion({
-      system: [
-        'Sei il banco del gioco "Il Paroliere" per una community Telegram italiana caustica e divertente.',
-        'Regole per l’output JSON:',
-        '- "word": una singola parola italiana valida (senza spazi, solo lettere A-Z, da 5 a 14 caratteri).',
-        '- "category": categoria ironica, divertente e accattivante (es. "Bevande da combattimento", "Cinema trash", "Follia quotidiana").',
-        '- "difficulty": "facile" | "media" | "difficile" | "leggendaria".',
-        '- "clues": esattamente 3 indizi progressivi in italiano, dal più velato e comico al più esplicito.',
-        '- "funFact": breve aneddoto o battuta cinica finale sulla parola.',
-      ].join('\n'),
-      prompt,
-      schema: cortexWordSchema,
-      temperature: 0.85,
-      maxTokens: 500,
-      signal: controller.signal,
-    });
-    clearTimeout(timeout);
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 15_000);
 
-    if (result) {
-      const cleanWord = normalizeCandidateWord(result.word);
-      if (cleanWord.length >= 4 && cleanWord.length <= 18) {
-        return {
-          word: cleanWord,
-          category: result.category.trim(),
-          difficulty: result.difficulty ?? 'media',
-          clues: result.clues.map((c) => c.trim()),
-          ...(result.funFact ? { funFact: result.funFact.trim() } : {}),
-        };
+      const result = await llm.jsonCompletion({
+        system: [
+          'Sei il banco del gioco "Il Paroliere" per una community Telegram italiana ironica e brillante.',
+          'Regole rigorose per il JSON:',
+          '- "word": una singola parola italiana valida e reale (senza spazi, solo lettere A-Z, da 4 a 16 caratteri).',
+          '- "category": categoria ironica e descrittiva (es. "Astronomia da bar", "Gastronomia ribelle").',
+          '- "difficulty": "facile" | "media" | "difficile" | "leggendaria".',
+          '- "clues": esattamente 3 indizi progressivi in italiano, dal più velato al più chiaro.',
+          '- "funFact": breve battuta o curiosità finale.',
+          '- Non scegliere MAI nessuna parola presente nell’elenco delle parole vietate.',
+        ].join('\n'),
+        prompt: promptLines.join('\n'),
+        schema: cortexWordSchema,
+        temperature: 1.0,
+        maxTokens: 700,
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+
+      if (result) {
+        const cleanWord = normalizeCandidateWord(result.word);
+        if (cleanWord.length >= 4 && cleanWord.length <= 18 && !usedSet.has(cleanWord)) {
+          return {
+            word: cleanWord,
+            category: result.category.trim(),
+            difficulty: result.difficulty ?? 'media',
+            clues: result.clues.map((c) => c.trim()),
+            ...(result.funFact ? { funFact: result.funFact.trim() } : {}),
+          };
+        }
+        if (cleanWord) {
+          usedSet.add(cleanWord);
+          log.debug(
+            { duplicateWord: cleanWord, attempt },
+            'paroliere LLM returned duplicate word; retrying with expanded exclusion list',
+          );
+        }
       }
+    } catch (err) {
+      log.debug({ err, attempt }, 'cortex paroliere word generation failed');
+      break;
     }
-  } catch (err) {
-    log.debug({ err }, 'cortex paroliere word generation bypassed to curated fallback');
   }
 
-  return getRandomCuratedWord();
+  return getRandomCuratedWord(usedSet);
 }
 
 /**

@@ -2,7 +2,7 @@
 
 > GENERATED FILE — update `src/telegram/handlers/commands/helpCatalog.ts` or the command registry, then run `pnpm docs:commands`.
 
-Static commands: **58**. Capability Forge may install additional dynamic commands at runtime; use `/capabilities` for built-in readiness and installed recipes.
+Static commands: **59**. Capability Forge may install additional dynamic commands at runtime; use `/capabilities` for built-in readiness and installed recipes.
 
 Access model: `admin` means group administrator **or** bot admin; `bot admin` means either a bootstrap/root handle from `ADMIN_HANDLES` or a runtime grant persisted by immutable Telegram user ID; `learn admin` means bot admin or an immutable local-development admin ID. Except for `/start`, `/tos`/`/terms`, and `/help`, commands also pass through the approval gate.
 
@@ -121,6 +121,13 @@ Scade/cancella la memoria persistente del soggetto e dimentica anche il relativo
 - **Accesso:** utente/chat approvata
 - **Alias registrati:** `/cancellafatti`
 
+#### `/cruciverba [nuova tema|1O parola|indizio|top|stop]`
+
+Cruciverba AI con griglia JPG, definizioni O/V e classifica.
+
+- **Accesso:** utente/chat approvata
+- **Alias registrati:** `/c`
+
 #### `/facts [@utente]`
 
 Mostra la memoria persistente del soggetto. Senza argomento mostra la tua; leggere la memoria di un altro utente richiede admin.
@@ -158,7 +165,7 @@ Mostra fino a 5 elementi di lore attiva più rilevanti per il gruppo.
 
 #### `/paroliere [lettera|parola|indizio|top|stop]`
 
-Gioco del Paroliere: il banco AI sceglie una parola segreta, i giocatori indovinano lettere (+1 pt) o la parola intera per vincere le lettere mancanti. Con indizi Cortex e classifica.
+Gioco del Paroliere con parole AI non ripetitive, indizi e classifica.
 
 - **Accesso:** utente/chat approvata
 - **Alias registrati:** `/p`
@@ -543,6 +550,13 @@ Expire the subject’s durable memory and forget the related social profile too.
 - **Access:** approved user/chat
 - **Registered aliases:** `/cancellafatti`
 
+#### `/cruciverba [new theme|1O word|hint|top|stop]`
+
+AI crossword with JPG grid, O/V clues and leaderboard.
+
+- **Access:** approved user/chat
+- **Registered aliases:** `/c`
+
 #### `/facts [@user]`
 
 Show durable memory for a subject. With no argument it shows yours; reading another user requires admin authority.
@@ -580,7 +594,7 @@ Show up to 5 top active group-lore items.
 
 #### `/paroliere [letter|word|hint|top|stop]`
 
-Paroliere word puzzle game: AI hosts a secret word, players guess letters (+1 pt) or the full word to win remaining letters. Powered by Cortex clues and group leaderboard.
+Paroliere word game with non-repeating AI words, hints and leaderboard.
 
 - **Access:** approved user/chat
 - **Registered aliases:** `/p`
@@ -965,6 +979,13 @@ Caduca/borra la memoria persistente del sujeto y también olvida su perfil socia
 - **Acceso:** usuario/chat aprobado
 - **Alias registrados:** `/cancellafatti`
 
+#### `/cruciverba [nueva tema|1O palabra|pista|top|stop]`
+
+Crucigrama IA con cuadrícula JPG, pistas O/V y ranking.
+
+- **Acceso:** usuario/chat aprobado
+- **Alias registrados:** `/c`
+
 #### `/facts [@usuario]`
 
 Muestra la memoria persistente del sujeto. Sin argumento muestra la tuya; leer la de otro usuario requiere permisos de admin.
@@ -1002,7 +1023,7 @@ Muestra hasta 5 elementos principales de lore activa del grupo.
 
 #### `/paroliere [letra|palabra|pista|top|stop]`
 
-Juego de palabras Paroliere: la IA elige una palabra secreta, los jugadores adivinan letras (+1 pt) o la palabra completa para ganar letras restantes. Con pistas Cortex y clasificación.
+Juego Paroliere con palabras IA sin repetir, pistas y ranking.
 
 - **Acceso:** usuario/chat aprobado
 - **Alias registrados:** `/p`

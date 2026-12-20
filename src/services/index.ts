@@ -65,6 +65,7 @@ import { DocumentProcessor } from '../documents/documentProcessor.js';
 import { CapabilityForge } from '../capabilities/forge.js';
 import { LocalDevelopmentService } from '../capabilities/localDevelopmentService.js';
 import { ParoliereService } from '../games/paroliere/service.js';
+import { CruciverbaService } from '../games/cruciverba/service.js';
 import { GifService, gifService } from './gif/index.js';
 import {
   SocialLearningPipeline,
@@ -167,6 +168,7 @@ export class Services {
   readonly capabilities: CapabilityForge;
   readonly localDevelopment: LocalDevelopmentService;
   readonly paroliere: ParoliereService;
+  readonly cruciverba: CruciverbaService;
   readonly email: EmailService;
   readonly gif: GifService = gifService;
   /** per-user, per-chat anti-spam cooldown for command invocations */
@@ -341,6 +343,7 @@ export class Services {
       autoInstallResearch: env.CAPABILITY_AUTO_INSTALL_RESEARCH,
     });
     this.paroliere = new ParoliereService(storage.paroliere, llm);
+    this.cruciverba = new CruciverbaService(storage.cruciverba, llm);
     this.selfKnowledge = new SelfKnowledgeService(config, storage, this.capabilities, () =>
       this.runtimeCapabilitySnapshot(),
     );

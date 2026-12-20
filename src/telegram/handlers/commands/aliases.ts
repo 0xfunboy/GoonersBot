@@ -63,6 +63,7 @@ const languageAliases: Readonly<Record<string, readonly string[]>> = {
   quota: ['quote'],
   botinfo: ['infobot', 'status', 'info'],
   paroliere: ['p'],
+  cruciverba: ['c'],
   gif: ['g'],
 };
 

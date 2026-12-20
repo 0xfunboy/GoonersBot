@@ -41,6 +41,7 @@ import { cacheCodeSnippet } from '../../services/codeSnippetCache.js';
 import { isRefusal } from '../../services/modelRouter.js';
 import { ImageProgressReporter } from '../imageProgress.js';
 import { classifyParoliereIntent } from '../../games/paroliere/cortex.js';
+import { classifyCruciverbaIntent } from '../../games/cruciverba/intent.js';
 
 const log = childLogger('message');
 
@@ -274,6 +275,88 @@ export async function handleMessage(
           const stopMsg = await services.paroliere.stopRound(context.chatId, player);
           await ctx.reply(stopMsg, { parse_mode: 'HTML' }).catch(async () => {
             await ctx.reply(stopMsg.replace(/<[^>]+>/g, ''));
+          });
+          return;
+        }
+      }
+    }
+  }
+  if (services.cruciverba && message.messageText) {
+    const activeCruciverba = await services.cruciverba.getActiveGame(context.chatId);
+    if (activeCruciverba) {
+      const intent = classifyCruciverbaIntent(message.messageText, {
+        isReplyToBot: context.isReplyToBot,
+        addressed,
+        botUsername,
+      });
+
+      if (intent.type !== 'assistant_message') {
+        const player = {
+          telegramId: person.telegramId,
+          userHandle: person.userHandle,
+          name: person.userHandle,
+        };
+
+        if (intent.type === 'slot_guess') {
+          const result = await services.cruciverba.guess(
+            context.chatId,
+            player,
+            `${intent.number}${intent.direction} ${intent.word}`,
+          );
+          await sendResponse(ctx, {
+            text: result.message,
+            textFormat: 'html',
+            ...(result.imageBuffer ? { imageBuffer: result.imageBuffer } : {}),
+          });
+          return;
+        }
+
+        if (intent.type === 'word_guess') {
+          const result = await services.cruciverba.guess(context.chatId, player, intent.word);
+          await sendResponse(ctx, {
+            text: result.message,
+            textFormat: 'html',
+            ...(result.imageBuffer ? { imageBuffer: result.imageBuffer } : {}),
+          });
+          return;
+        }
+
+        if (intent.type === 'request_hint') {
+          const slotArg =
+            intent.number !== undefined && intent.direction
+              ? `${intent.number}${intent.direction}`
+              : undefined;
+          const hint = await services.cruciverba.revealHint(context.chatId, slotArg);
+          await sendResponse(ctx, {
+            text: hint.text,
+            textFormat: 'html',
+            ...(hint.imageBuffer ? { imageBuffer: hint.imageBuffer } : {}),
+          });
+          return;
+        }
+
+        if (intent.type === 'request_grid') {
+          const status = await services.cruciverba.renderStatus(context.chatId);
+          await sendResponse(ctx, {
+            text: status.text,
+            textFormat: 'html',
+            ...(status.imageBuffer ? { imageBuffer: status.imageBuffer } : {}),
+          });
+          return;
+        }
+
+        if (intent.type === 'request_leaderboard') {
+          const lb = await services.cruciverba.getLeaderboardText(context.chatId);
+          await sendResponse(ctx, { text: lb, textFormat: 'html' });
+          return;
+        }
+
+        if (intent.type === 'request_stop') {
+          const stopped = await services.cruciverba.stopRound(context.chatId, player);
+          await sendResponse(ctx, {
+            text: stopped.text,
+            textFormat: 'html',
+            ...(stopped.imageBuffer ? { imageBuffer: stopped.imageBuffer } : {}),
           });
           return;
         }

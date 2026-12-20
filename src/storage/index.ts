@@ -47,6 +47,7 @@ import {
   type CompanionMemory,
 } from '../companion/memory/index.js';
 import { ParoliereRepository } from '../games/paroliere/repository.js';
+import { CruciverbaRepository } from '../games/cruciverba/repository.js';
 
 const log = childLogger('storage');
 
@@ -96,6 +97,7 @@ export class Storage {
   readonly integrations: MongoIntegrationRepository;
   readonly workflowTicks: WorkflowTickCoordinator;
   readonly paroliere: ParoliereRepository;
+  readonly cruciverba: CruciverbaRepository;
 
   private constructor(
     private readonly connection: MongoConnection,
@@ -145,6 +147,7 @@ export class Storage {
     this.integrations = new MongoIntegrationRepository(db);
     this.workflowTicks = new WorkflowTickCoordinator(db);
     this.paroliere = new ParoliereRepository(db);
+    this.cruciverba = new CruciverbaRepository(db);
     this.companionMemory = new CompanionMemoryService(new MongoMemoryRepository(db), {
       list: async (scope) => {
         const aliases = await this.users.listAliasesByTelegramId(scope.ownerTelegramId);
@@ -258,6 +261,7 @@ export class Storage {
     await MongoIntegrationRepository.ensureIndexes(this.db);
     await WorkflowTickCoordinator.ensureIndexes(this.db);
     await this.paroliere.ensureIndexes();
+    await this.cruciverba.ensureIndexes();
     log.info('indexes ensured');
   }
 

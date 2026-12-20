@@ -592,9 +592,22 @@ export const COMMAND_HELP: Readonly<Record<string, CommandHelpDefinition>> = {
       '/paroliere [letra|palabra|pista|top|stop]',
     ),
     description: l(
-      'Gioco del Paroliere: il banco AI sceglie una parola segreta, i giocatori indovinano lettere (+1 pt) o la parola intera per vincere le lettere mancanti. Con indizi Cortex e classifica.',
-      'Paroliere word puzzle game: AI hosts a secret word, players guess letters (+1 pt) or the full word to win remaining letters. Powered by Cortex clues and group leaderboard.',
-      'Juego de palabras Paroliere: la IA elige una palabra secreta, los jugadores adivinan letras (+1 pt) o la palabra completa para ganar letras restantes. Con pistas Cortex y clasificación.',
+      'Gioco del Paroliere con parole AI non ripetitive, indizi e classifica.',
+      'Paroliere word game with non-repeating AI words, hints and leaderboard.',
+      'Juego Paroliere con palabras IA sin repetir, pistas y ranking.',
+    ),
+  },
+  cruciverba: {
+    category: 'memory',
+    usage: l(
+      '/cruciverba [nuova tema|1O parola|indizio|top|stop]',
+      '/cruciverba [new theme|1O word|hint|top|stop]',
+      '/cruciverba [nueva tema|1O palabra|pista|top|stop]',
+    ),
+    description: l(
+      'Cruciverba AI con griglia JPG, definizioni O/V e classifica.',
+      'AI crossword with JPG grid, O/V clues and leaderboard.',
+      'Crucigrama IA con cuadrícula JPG, pistas O/V y ranking.',
     ),
   },
   gif: {
