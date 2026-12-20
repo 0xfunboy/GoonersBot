@@ -47,3 +47,75 @@ describe('Telegram image spoilers', () => {
     expect(ctx.replyWithPhoto.mock.calls[0]?.[1]).not.toHaveProperty('has_spoiler');
   });
 });
+
+describe('Telegram message replacement and tracking', () => {
+  it('collects photo and overflow text message IDs and deletes replaced IDs', async () => {
+    const deleteMessage = vi.fn().mockResolvedValue(true);
+    const onSentMessageIds = vi.fn();
+    const ctx = {
+      chat: { id: 123 },
+      message: { message_id: 7 },
+      api: { deleteMessage },
+      replyWithPhoto: vi.fn().mockResolvedValue({ message_id: 50 }),
+      reply: vi.fn().mockResolvedValue({ message_id: 51 }),
+    };
+
+    const longText = 'A'.repeat(1_200);
+    const sent = await sendResponse(ctx as never, {
+      imageBuffer: Buffer.from('grid'),
+      text: longText,
+      textFormat: 'html',
+      replaceMessageIds: [10, 11, 10, 50, -1],
+      onSentMessageIds,
+    });
+
+    expect(sent?.message_id).toBe(50);
+    expect(deleteMessage).toHaveBeenCalledTimes(2);
+    expect(deleteMessage).toHaveBeenCalledWith(123, 10);
+    expect(deleteMessage).toHaveBeenCalledWith(123, 11);
+    expect(onSentMessageIds).toHaveBeenCalledWith([50, 51]);
+  });
+
+  it('does not delete replaced messages or record IDs when sending fails', async () => {
+    const deleteMessage = vi.fn().mockResolvedValue(true);
+    const onSentMessageIds = vi.fn();
+    const ctx = {
+      chat: { id: 123 },
+      message: { message_id: 7 },
+      api: { deleteMessage },
+      replyWithPhoto: vi.fn().mockRejectedValue(new Error('network down')),
+    };
+
+    const sent = await sendResponse(ctx as never, {
+      imageBuffer: Buffer.from('grid'),
+      replaceMessageIds: [10, 11],
+      onSentMessageIds,
+    });
+
+    expect(sent).toBeUndefined();
+    expect(deleteMessage).not.toHaveBeenCalled();
+    expect(onSentMessageIds).not.toHaveBeenCalled();
+  });
+
+  it('swallows deleteMessage errors cleanly without failing sendResponse', async () => {
+    const deleteMessage = vi.fn().mockRejectedValue(new Error('message to delete not found'));
+    const onSentMessageIds = vi.fn();
+    const ctx = {
+      chat: { id: 123 },
+      message: { message_id: 7 },
+      api: { deleteMessage },
+      reply: vi.fn().mockResolvedValue({ message_id: 99 }),
+    };
+
+    const sent = await sendResponse(ctx as never, {
+      text: 'ok',
+      textFormat: 'plain',
+      replaceMessageIds: [42],
+      onSentMessageIds,
+    });
+
+    expect(sent?.message_id).toBe(99);
+    expect(deleteMessage).toHaveBeenCalledWith(123, 42);
+    expect(onSentMessageIds).toHaveBeenCalledWith([99]);
+  });
+});

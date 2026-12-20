@@ -203,6 +203,10 @@ export interface CommandResponse {
   ephemeralMs?: number | undefined;
   /** Optional callback invoked right after the response is dispatched to Telegram (or if dispatch fails). */
   afterSend?: (() => void) | undefined;
+  /** Previous bot message IDs in the same chat to delete right after this response is successfully sent. */
+  replaceMessageIds?: number[] | undefined;
+  /** Callback receiving every Telegram message_id produced by sending this response. */
+  onSentMessageIds?: ((messageIds: number[]) => void | Promise<void>) | undefined;
   /** Non-text provider usage produced by a command, consumed by dispatch accounting only. */
   usage?: {
     imageCalls?: number;
@@ -226,4 +230,6 @@ export interface LocalizedResponse {
   videoMeta?: VideoSendMeta | undefined;
   keyboard?: KeyboardResponse | undefined;
   customInlineKeyboard?: CustomInlineKeyboard | undefined;
+  replaceMessageIds?: number[] | undefined;
+  onSentMessageIds?: ((messageIds: number[]) => void | Promise<void>) | undefined;
 }

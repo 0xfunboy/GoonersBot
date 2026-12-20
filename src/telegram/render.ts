@@ -77,6 +77,8 @@ export async function localizeResponse(
   if (response.keyboard !== undefined) out.keyboard = response.keyboard;
   if (response.customInlineKeyboard !== undefined)
     out.customInlineKeyboard = response.customInlineKeyboard;
+  if (response.replaceMessageIds !== undefined) out.replaceMessageIds = response.replaceMessageIds;
+  if (response.onSentMessageIds !== undefined) out.onSentMessageIds = response.onSentMessageIds;
   return out;
 }
 
@@ -120,16 +122,53 @@ export async function sendResponse(
     ...(rendered ? { parse_mode: rendered.parseMode } : {}),
   };
 
+  const sentMessages: Message[] = [];
+  const finalizeSent = async (): Promise<Message | undefined> => {
+    const sentIds = sentMessages
+      .map((m) => m?.message_id)
+      .filter((id): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0);
+    if (sentIds.length > 0) {
+      const sentSet = new Set(sentIds);
+      const chatId = ctx.chat?.id;
+      if (
+        chatId !== undefined &&
+        typeof ctx.api?.deleteMessage === 'function' &&
+        response.replaceMessageIds?.length
+      ) {
+        const toDelete = Array.from(
+          new Set(
+            response.replaceMessageIds.filter(
+              (id) => typeof id === 'number' && Number.isInteger(id) && id > 0 && !sentSet.has(id),
+            ),
+          ),
+        );
+        if (toDelete.length > 0) {
+          await Promise.allSettled(
+            toDelete.map((id) => ctx.api.deleteMessage(chatId, id).catch(() => undefined)),
+          );
+        }
+      }
+      if (response.onSentMessageIds) {
+        await Promise.resolve(response.onSentMessageIds(sentIds)).catch((cbErr) =>
+          log.warn({ err: cbErr }, 'onSentMessageIds callback failed'),
+        );
+      }
+    }
+    return sentMessages[0];
+  };
+
   const sendOverflowText = async (): Promise<void> => {
     if (!rendered || captionRendered) return;
     if ((plainText?.length ?? 0) <= 3_900) {
-      await ctx
+      const sent = await ctx
         .reply(rendered.text, formattedOpts)
         .catch(() => ctx.reply(plainText ?? response.text ?? '', replyOpts));
+      if (sent) sentMessages.push(sent);
       return;
     }
     for (const chunk of splitTelegramText(plainText ?? response.text ?? '')) {
-      await ctx.reply(chunk, replyOpts);
+      const sent = await ctx.reply(chunk, replyOpts);
+      if (sent) sentMessages.push(sent);
     }
   };
 
@@ -145,8 +184,9 @@ export async function sendResponse(
           ...(reply_markup ? { reply_markup } : {}),
         });
       const sent = await sendMediaWithCaptionFallback(sendVoice, Boolean(captionRendered));
+      if (sent) sentMessages.push(sent);
       await sendOverflowText();
-      return sent;
+      return await finalizeSent();
     }
     if (response.videoBuffer) {
       // supports_streaming + dimensions + poster => inline autoplaying player instead of a file.
@@ -167,8 +207,9 @@ export async function sendResponse(
           ...(reply_markup ? { reply_markup } : {}),
         });
       const sent = await sendMediaWithCaptionFallback(sendVideo, Boolean(captionRendered));
+      if (sent) sentMessages.push(sent);
       await sendOverflowText();
-      return sent;
+      return await finalizeSent();
     }
     if (response.animationBuffer || response.animationUrl) {
       const sendAnimation = (formatted: boolean) =>
@@ -186,8 +227,9 @@ export async function sendResponse(
           },
         );
       const sent = await sendMediaWithCaptionFallback(sendAnimation, Boolean(captionRendered));
+      if (sent) sentMessages.push(sent);
       await sendOverflowText();
-      return sent;
+      return await finalizeSent();
     }
     if (response.imageBuffer || response.imageUrl) {
       const sendPhoto = (formatted: boolean) =>
@@ -204,8 +246,9 @@ export async function sendResponse(
           },
         );
       const sent = await sendMediaWithCaptionFallback(sendPhoto, Boolean(captionRendered));
+      if (sent) sentMessages.push(sent);
       await sendOverflowText();
-      return sent;
+      return await finalizeSent();
     }
     if (rendered && rendered.text !== '') {
       if ((plainText?.length ?? 0) > 3_900) {
@@ -213,7 +256,6 @@ export async function sendResponse(
           textFormat === 'markdown'
             ? splitTelegramMarkdown(response.text ?? '')
             : splitTelegramText(textFormat === 'html' ? (plainText ?? '') : (response.text ?? ''));
-        let first: Message | undefined;
         for (const [index, sourceChunk] of sourceChunks.entries()) {
           const chunkFormat = textFormat === 'html' ? 'plain' : textFormat;
           const chunk = renderTelegramText(sourceChunk, chunkFormat);
@@ -225,14 +267,16 @@ export async function sendResponse(
           const sent = await ctx
             .reply(chunk.text, options)
             .catch(() => ctx.reply(telegramPlainText(sourceChunk, chunkFormat)));
-          first ??= sent;
+          if (sent) sentMessages.push(sent);
         }
-        return first;
+        return await finalizeSent();
       }
-      return await ctx.reply(rendered.text, {
+      const sent = await ctx.reply(rendered.text, {
         ...formattedOpts,
         ...(reply_markup ? { reply_markup } : {}),
       });
+      if (sent) sentMessages.push(sent);
+      return await finalizeSent();
     }
   } catch (err) {
     log.error({ err }, 'failed to send response');
@@ -243,21 +287,25 @@ export async function sendResponse(
         // reply target into a fake generation failure.
         if (isTelegramReplyTargetMissingError(err)) {
           log.warn('reply target disappeared; retrying response without reply_parameters');
-          return await ctx.reply(telegramPlainText(response.text, textFormat), {
+          const sent = await ctx.reply(telegramPlainText(response.text, textFormat), {
             ...(reply_markup ? { reply_markup } : {}),
           });
+          if (sent) sentMessages.push(sent);
+          return await finalizeSent();
         }
         // Fallback: try plain text without HTML in case of parse errors.
-        return await ctx.reply(telegramPlainText(response.text, textFormat), {
+        const sent = await ctx.reply(telegramPlainText(response.text, textFormat), {
           ...replyOpts,
           ...(reply_markup ? { reply_markup } : {}),
         });
+        if (sent) sentMessages.push(sent);
+        return await finalizeSent();
       } catch (err2) {
         log.error({ err: err2 }, 'fallback send also failed');
       }
     }
   }
-  return undefined;
+  return sentMessages.length > 0 ? await finalizeSent() : undefined;
 }
 
 async function sendMediaWithCaptionFallback(

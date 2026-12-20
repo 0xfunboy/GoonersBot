@@ -58,6 +58,40 @@ export class CruciverbaRepository {
     await this.saveGame(active);
   }
 
+  async setBoardMessageIds(
+    chatId: number,
+    roundNumber: number,
+    messageIds: number[],
+  ): Promise<void> {
+    const copy = [...messageIds];
+    const mem = this.memGames.get(chatId);
+    if (mem && mem.roundNumber === roundNumber) {
+      mem.lastBoardMessageIds = copy;
+      mem.transientMessageIds = [];
+    }
+    if (this.games) {
+      await this.games.updateOne(
+        { chatId, roundNumber },
+        { $set: { lastBoardMessageIds: copy, transientMessageIds: [] } },
+      );
+    }
+  }
+
+  async setTransientMessageIds(
+    chatId: number,
+    roundNumber: number,
+    messageIds: number[],
+  ): Promise<void> {
+    const copy = [...messageIds];
+    const mem = this.memGames.get(chatId);
+    if (mem && mem.roundNumber === roundNumber) {
+      mem.transientMessageIds = copy;
+    }
+    if (this.games) {
+      await this.games.updateOne({ chatId, roundNumber }, { $set: { transientMessageIds: copy } });
+    }
+  }
+
   async getUsedWords(chatId: number, limit = 500): Promise<string[]> {
     const cap = Math.max(1, Math.min(limit, 1_000));
     if (this.games) {

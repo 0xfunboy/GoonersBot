@@ -33,6 +33,22 @@ export class CruciverbaService {
     return this.repo.getActiveGame(chatId);
   }
 
+  async setBoardMessageIds(
+    chatId: number,
+    roundNumber: number,
+    messageIds: number[],
+  ): Promise<void> {
+    return this.repo.setBoardMessageIds(chatId, roundNumber, messageIds);
+  }
+
+  async setTransientMessageIds(
+    chatId: number,
+    roundNumber: number,
+    messageIds: number[],
+  ): Promise<void> {
+    return this.repo.setTransientMessageIds(chatId, roundNumber, messageIds);
+  }
+
   async startRound(
     chatId: number,
     starter: CruciverbaPlayer,
@@ -232,7 +248,7 @@ export class CruciverbaService {
   async revealHint(
     chatId: number,
     slotArg?: string,
-  ): Promise<{ text: string; imageBuffer?: Buffer }> {
+  ): Promise<{ text: string; imageBuffer?: Buffer; roundNumber?: number }> {
     const game = await this.repo.getActiveGame(chatId);
     if (!game) {
       return { text: 'Nessun cruciverba attivo. Avviane uno con <code>/cruciverba</code>!' };
@@ -251,7 +267,7 @@ export class CruciverbaService {
       target = game.words.find((w) => !w.solved);
     }
     if (!target) {
-      return { text: 'Tutte le parole sono già risolte!' };
+      return { text: 'Tutte le parole sono già risolte!', roundNumber: game.roundNumber };
     }
 
     const hiddenIndices = target.word
@@ -263,7 +279,8 @@ export class CruciverbaService {
       const imageBuffer = await renderCruciverbaJpg(game);
       return {
         imageBuffer,
-        text: `💡 La <b>${target.number}${target.direction}</b> è praticamente già svelata: <code>${formatMaskedWord(target)}</code>\n<i>${escapeHtml(target.clue)}</i>`,
+        roundNumber: game.roundNumber,
+        text: `💡 La <b>${target.number}${target.direction}</b> è praticamente già svelata: <code>${formatMaskedWord(target)}</code>\n<i>${escapeHtml(target.clue)}</i>\n\n${this.formatClues(game, true)}`,
       };
     }
 
@@ -276,11 +293,14 @@ export class CruciverbaService {
     const imageBuffer = await renderCruciverbaJpg(game);
     return {
       imageBuffer,
-      text: `💡 <b>Indizio ${target.number}${target.direction}:</b> svelata la lettera <b>${target.word[revealIdx]}</b> (posizione ${revealIdx + 1})\n<code>${formatMaskedWord(target)}</code>\n<i>${escapeHtml(target.clue)}</i>`,
+      roundNumber: game.roundNumber,
+      text: `💡 <b>Indizio ${target.number}${target.direction}:</b> svelata la lettera <b>${target.word[revealIdx]}</b> (posizione ${revealIdx + 1})\n<code>${formatMaskedWord(target)}</code>\n<i>${escapeHtml(target.clue)}</i>\n\n${this.formatClues(game, true)}`,
     };
   }
 
-  async renderStatus(chatId: number): Promise<{ text: string; imageBuffer?: Buffer }> {
+  async renderStatus(
+    chatId: number,
+  ): Promise<{ text: string; imageBuffer?: Buffer; roundNumber?: number }> {
     const game = await this.repo.getActiveGame(chatId);
     if (!game) {
       return { text: 'Nessun cruciverba attivo. Avviane uno con <code>/cruciverba</code>!' };
@@ -288,6 +308,7 @@ export class CruciverbaService {
     const imageBuffer = await renderCruciverbaJpg(game);
     return {
       imageBuffer,
+      roundNumber: game.roundNumber,
       text: [`🧩 <b>CRUCIVERBA — ${escapeHtml(game.theme)}</b>`, '', this.formatClues(game)].join(
         '\n',
       ),
@@ -297,7 +318,7 @@ export class CruciverbaService {
   async stopRound(
     chatId: number,
     player: CruciverbaPlayer,
-  ): Promise<{ text: string; imageBuffer?: Buffer }> {
+  ): Promise<{ text: string; imageBuffer?: Buffer; roundNumber?: number }> {
     const game = await this.repo.getActiveGame(chatId);
     if (!game) {
       return { text: 'Nessun cruciverba attivo da chiudere.' };
@@ -313,6 +334,7 @@ export class CruciverbaService {
 
     return {
       imageBuffer,
+      roundNumber: game.roundNumber,
       text: [
         `🛑 <b>Cruciverba interrotto</b> da ${escapeHtml(player.userHandle || player.name || 'giocatore')}.`,
         'Ecco la soluzione completa:',

@@ -1,5 +1,16 @@
 import type { CommandSpec } from '../types.js';
 import { Priority } from '../types.js';
+import type { CruciverbaGameState } from '../../../games/cruciverba/types.js';
+
+function allMessageIds(game: CruciverbaGameState | null): number[] {
+  if (!game) return [];
+  return [...(game.lastBoardMessageIds ?? []), ...(game.transientMessageIds ?? [])];
+}
+
+function transientMessageIds(game: CruciverbaGameState | null): number[] {
+  if (!game) return [];
+  return [...(game.transientMessageIds ?? [])];
+}
 
 export const cruciverbaCommand: CommandSpec = {
   command: 'cruciverba',
@@ -15,21 +26,35 @@ export const cruciverbaCommand: CommandSpec = {
       name: person.userHandle,
     };
 
+    const chatId = context.chatId;
+    const prev = await services.cruciverba.getActiveGame(chatId);
+    const prevAllIds = allMessageIds(prev);
+    const prevTransientIds = transientMessageIds(prev);
+
+    const boardTracking = (roundNumber: number, replaceIds: number[]) => ({
+      ...(replaceIds.length > 0 ? { replaceMessageIds: replaceIds } : {}),
+      onSentMessageIds: (ids: number[]) =>
+        services.cruciverba.setBoardMessageIds(chatId, roundNumber, ids),
+    });
+
     if (args.length === 0) {
-      const active = await services.cruciverba.getActiveGame(context.chatId);
-      if (active) {
-        const status = await services.cruciverba.renderStatus(context.chatId);
+      if (prev) {
+        const status = await services.cruciverba.renderStatus(chatId);
         return {
           imageBuffer: status.imageBuffer,
           rawText: status.text,
           textFormat: 'html',
+          ...(status.imageBuffer && status.roundNumber !== undefined
+            ? boardTracking(status.roundNumber, prevAllIds)
+            : {}),
         };
       }
-      const started = await services.cruciverba.startRound(context.chatId, player);
+      const started = await services.cruciverba.startRound(chatId, player);
       return {
         imageBuffer: started.imageBuffer,
         rawText: started.text,
         textFormat: 'html',
+        ...boardTracking(started.game.roundNumber, prevAllIds),
       };
     }
 
@@ -37,44 +62,52 @@ export const cruciverbaCommand: CommandSpec = {
 
     if (['nuova', 'nuovo', 'start', 'gioca', 'play'].includes(first)) {
       const customTheme = args.slice(1).join(' ').trim() || undefined;
-      const started = await services.cruciverba.startRound(context.chatId, player, customTheme);
+      const started = await services.cruciverba.startRound(chatId, player, customTheme);
       return {
         imageBuffer: started.imageBuffer,
         rawText: started.text,
         textFormat: 'html',
+        ...boardTracking(started.game.roundNumber, prev ? prevAllIds : []),
       };
     }
 
     if (['griglia', 'tabellone', 'domande', 'schema', 'status'].includes(first)) {
-      const status = await services.cruciverba.renderStatus(context.chatId);
+      const status = await services.cruciverba.renderStatus(chatId);
       return {
         imageBuffer: status.imageBuffer,
         rawText: status.text,
         textFormat: 'html',
+        ...(status.imageBuffer && status.roundNumber !== undefined
+          ? boardTracking(status.roundNumber, prevAllIds)
+          : {}),
       };
     }
 
     if (['indizio', 'hint', 'aiuto', 'aiutino'].includes(first)) {
       const slotArg = args.slice(1).join(' ').trim() || undefined;
-      const hint = await services.cruciverba.revealHint(context.chatId, slotArg);
+      const hint = await services.cruciverba.revealHint(chatId, slotArg);
       return {
         imageBuffer: hint.imageBuffer,
         rawText: hint.text,
         textFormat: 'html',
+        ...(hint.imageBuffer && hint.roundNumber !== undefined
+          ? boardTracking(hint.roundNumber, prevAllIds)
+          : {}),
       };
     }
 
     if (['classifica', 'top', 'leaderboard', 'punti', 'score'].includes(first)) {
-      const lb = await services.cruciverba.getLeaderboardText(context.chatId);
+      const lb = await services.cruciverba.getLeaderboardText(chatId);
       return { rawText: lb, textFormat: 'html' };
     }
 
     if (['stop', 'resa', 'annulla', 'arrenditi', 'quit'].includes(first)) {
-      const stopped = await services.cruciverba.stopRound(context.chatId, player);
+      const stopped = await services.cruciverba.stopRound(chatId, player);
       return {
         imageBuffer: stopped.imageBuffer,
         rawText: stopped.text,
         textFormat: 'html',
+        ...(stopped.imageBuffer && prevAllIds.length > 0 ? { replaceMessageIds: prevAllIds } : {}),
       };
     }
 
@@ -94,11 +127,27 @@ export const cruciverbaCommand: CommandSpec = {
     }
 
     const guessInput = args.join(' ').trim();
-    const result = await services.cruciverba.guess(context.chatId, player, guessInput);
+    const result = await services.cruciverba.guess(chatId, player, guessInput);
+    const tracking = result.imageBuffer
+      ? result.status === 'game_won'
+        ? prevAllIds.length > 0
+          ? { replaceMessageIds: prevAllIds }
+          : {}
+        : result.game
+          ? boardTracking(result.game.roundNumber, prevAllIds)
+          : {}
+      : prev
+        ? {
+            ...(prevTransientIds.length > 0 ? { replaceMessageIds: prevTransientIds } : {}),
+            onSentMessageIds: (ids: number[]) =>
+              services.cruciverba.setTransientMessageIds(chatId, prev.roundNumber, ids),
+          }
+        : {};
     return {
       imageBuffer: result.imageBuffer,
       rawText: result.message,
       textFormat: 'html',
+      ...tracking,
     };
   },
 };

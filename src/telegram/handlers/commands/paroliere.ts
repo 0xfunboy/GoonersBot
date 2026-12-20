@@ -1,5 +1,16 @@
 import type { CommandSpec } from '../types.js';
 import { Priority } from '../types.js';
+import type { ParoliereGameState } from '../../../games/paroliere/types.js';
+
+function allMessageIds(game: ParoliereGameState | null): number[] {
+  if (!game) return [];
+  return [...(game.lastBoardMessageIds ?? []), ...(game.transientMessageIds ?? [])];
+}
+
+function transientMessageIds(game: ParoliereGameState | null): number[] {
+  if (!game) return [];
+  return [...(game.transientMessageIds ?? [])];
+}
 
 export const paroliereCommand: CommandSpec = {
   command: 'paroliere',
@@ -15,46 +26,79 @@ export const paroliereCommand: CommandSpec = {
       name: person.userHandle,
     };
 
+    const chatId = context.chatId;
+    const prev = await services.paroliere.getActiveGame(chatId);
+    const prevAllIds = allMessageIds(prev);
+    const prevTransientIds = transientMessageIds(prev);
+
+    const boardTracking = (roundNumber: number, replaceIds: number[]) => ({
+      ...(replaceIds.length > 0 ? { replaceMessageIds: replaceIds } : {}),
+      onSentMessageIds: (ids: number[]) =>
+        services.paroliere.setBoardMessageIds(chatId, roundNumber, ids),
+    });
+
     if (args.length === 0) {
-      const active = await services.paroliere.getActiveGame(context.chatId);
-      if (active) {
+      if (prev) {
         return {
           rawText: [
             `🎮 <b>IL PAROLIERE — Partita in corso</b>`,
             '',
-            services.paroliere.renderBoard(active),
+            services.paroliere.renderBoard(prev),
             '',
             `👉 <i>Scrivi una lettera (es. <code>L</code>), chiedi <code>/p indizio</code> o prova la parola con <code>/p parola</code>!</i>`,
           ].join('\n'),
           textFormat: 'html',
+          ...boardTracking(prev.roundNumber, prevAllIds),
         };
       }
 
-      const started = await services.paroliere.startRound(context.chatId, player);
-      return { rawText: started.text, textFormat: 'html' };
+      const started = await services.paroliere.startRound(chatId, player);
+      return {
+        rawText: started.text,
+        textFormat: 'html',
+        ...boardTracking(started.game.roundNumber, []),
+      };
     }
 
     const first = (args[0] ?? '').toLowerCase();
 
     if (['nuova', 'nuovo', 'start', 'gioca', 'play'].includes(first)) {
       const customTheme = args.slice(1).join(' ').trim() || undefined;
-      const started = await services.paroliere.startRound(context.chatId, player, customTheme);
-      return { rawText: started.text, textFormat: 'html' };
+      const started = await services.paroliere.startRound(chatId, player, customTheme);
+      return {
+        rawText: started.text,
+        textFormat: 'html',
+        ...boardTracking(started.game.roundNumber, prev ? prevAllIds : []),
+      };
     }
 
     if (['indizio', 'hint', 'aiuto', 'clue'].includes(first)) {
-      const hintMsg = await services.paroliere.unlockHint(context.chatId);
-      return { rawText: hintMsg, textFormat: 'html' };
+      const willUnlockBoard = Boolean(prev && prev.cluesRevealed < prev.clues.length);
+      const hintMsg = await services.paroliere.unlockHint(chatId);
+      const tracking = !prev
+        ? {}
+        : willUnlockBoard
+          ? boardTracking(prev.roundNumber, prevAllIds)
+          : {
+              ...(prevTransientIds.length > 0 ? { replaceMessageIds: prevTransientIds } : {}),
+              onSentMessageIds: (ids: number[]) =>
+                services.paroliere.setTransientMessageIds(chatId, prev.roundNumber, ids),
+            };
+      return { rawText: hintMsg, textFormat: 'html', ...tracking };
     }
 
     if (['classifica', 'top', 'leaderboard', 'punti', 'score'].includes(first)) {
-      const leaderboard = await services.paroliere.getLeaderboardText(context.chatId);
+      const leaderboard = await services.paroliere.getLeaderboardText(chatId);
       return { rawText: leaderboard, textFormat: 'html' };
     }
 
     if (['stop', 'resa', 'annulla', 'arrenditi', 'quit'].includes(first)) {
-      const stopped = await services.paroliere.stopRound(context.chatId, player);
-      return { rawText: stopped, textFormat: 'html' };
+      const stopped = await services.paroliere.stopRound(chatId, player);
+      return {
+        rawText: stopped,
+        textFormat: 'html',
+        ...(prev && prevAllIds.length > 0 ? { replaceMessageIds: prevAllIds } : {}),
+      };
     }
 
     if (['regole', 'help', 'info', 'istruzioni'].includes(first)) {
@@ -78,7 +122,23 @@ export const paroliereCommand: CommandSpec = {
 
     // Direct guess (letter or word)
     const guessInput = args.join(' ').trim();
-    const result = await services.paroliere.guess(context.chatId, player, guessInput);
-    return { rawText: result.message, textFormat: 'html' };
+    const result = await services.paroliere.guess(chatId, player, guessInput);
+    const tracking =
+      result.status === 'game_won' || result.status === 'word_hit' || result.status === 'game_over'
+        ? prevAllIds.length > 0
+          ? { replaceMessageIds: prevAllIds }
+          : {}
+        : result.status === 'invalid'
+          ? prev
+            ? {
+                ...(prevTransientIds.length > 0 ? { replaceMessageIds: prevTransientIds } : {}),
+                onSentMessageIds: (ids: number[]) =>
+                  services.paroliere.setTransientMessageIds(chatId, prev.roundNumber, ids),
+              }
+            : {}
+          : result.game
+            ? boardTracking(result.game.roundNumber, prevAllIds)
+            : {};
+    return { rawText: result.message, textFormat: 'html', ...tracking };
   },
 };

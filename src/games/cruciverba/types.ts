@@ -45,6 +45,8 @@ export interface CruciverbaGameState {
   lastSolvedKey?: string;
   wrongAttempts: number;
   status: 'active' | 'won' | 'cancelled';
+  lastBoardMessageIds?: number[];
+  transientMessageIds?: number[];
   starter: CruciverbaPlayer;
   startedAt: Date;
   lastActivityAt: Date;

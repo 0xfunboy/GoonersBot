@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ParoliereService, normalizeItalianWord } from '../src/games/paroliere/service.js';
 import { ParoliereRepository } from '../src/games/paroliere/repository.js';
 import { classifyParoliereIntent, generateGameCommentary } from '../src/games/paroliere/cortex.js';
 import type { LLMProvider } from '../src/providers/llm/types.js';
 import { paroliereCommand } from '../src/telegram/handlers/commands/paroliere.js';
+import { localizeResponse, sendResponse } from '../src/telegram/render.js';
 import type { HandlerInput } from '../src/telegram/handlers/types.js';
 import type { Services } from '../src/services/index.js';
 import type { ChatContext, IncomingMessage, Person } from '../src/domain/types.js';
@@ -371,5 +372,88 @@ describe('Paroliere Game Engine', () => {
     expect(generated.word).toBe('SUBMARINO');
     expect(seenPrompts[0]).toContain('TAVERNELLO');
     expect(seenPrompts[0]).toContain('PIADINA');
+  });
+
+  it('tracks and deletes previous board messages across a Paroliere lifecycle', async () => {
+    const repo = new ParoliereRepository();
+    const paroliere = new ParoliereService(repo);
+    const services = {
+      paroliere,
+      getLanguage: async () => 'it',
+      localizer: { t: () => undefined },
+    } as unknown as Services;
+    const person: Person = { telegramId: 777, userHandle: '@giocatoreX' };
+    const context: ChatContext = {
+      chatId: 8888,
+      isGroup: true,
+      isBotMentioned: false,
+      isReplyToBot: false,
+    };
+
+    let nextMsgId = 200;
+    const deleted: number[] = [];
+    const ctx = {
+      chat: { id: 8888 },
+      message: { message_id: 1 },
+      api: {
+        deleteMessage: vi.fn(async (_chatId: number, messageId: number) => {
+          deleted.push(messageId);
+          return true;
+        }),
+      },
+      reply: vi.fn(async () => ({ message_id: ++nextMsgId })),
+    };
+
+    const runCmd = async (args: string[]) => {
+      const res = await paroliereCommand.handle({
+        services,
+        person,
+        context,
+        message: {} as IncomingMessage,
+        args,
+        botUsername: 'GooNeuroBot',
+        addressed: true,
+      });
+      if (!res) return undefined;
+      const localized = await localizeResponse(services, 8888, res);
+      await sendResponse(ctx as never, localized);
+      return res;
+    };
+
+    // 1. Start round -> records initial board message ID
+    await runCmd([]);
+    const active1 = await paroliere.getActiveGame(8888);
+    expect(active1?.lastBoardMessageIds).toEqual([201]);
+    expect(deleted).toEqual([]);
+
+    // Force deterministic word for hit/miss checks
+    active1!.word = 'PIADINA';
+    active1!.normalizedWord = 'PIADINA';
+    active1!.clues = ['Clue 1', 'Clue 2'];
+    await repo.saveGame(active1!);
+
+    // 2. Letter hit -> deletes 201, records 202
+    await runCmd(['A']);
+    expect(deleted).toEqual([201]);
+    expect((await paroliere.getActiveGame(8888))?.lastBoardMessageIds).toEqual([202]);
+
+    // 3. Letter miss -> deletes 202, records 203
+    await runCmd(['Z']);
+    expect(deleted).toEqual([201, 202]);
+    expect((await paroliere.getActiveGame(8888))?.lastBoardMessageIds).toEqual([203]);
+
+    // 4. Hint -> deletes 203, records 204
+    await runCmd(['indizio']);
+    expect(deleted).toEqual([201, 202, 203]);
+    expect((await paroliere.getActiveGame(8888))?.lastBoardMessageIds).toEqual([204]);
+
+    // 5. Leaderboard -> does NOT delete active board 204
+    await runCmd(['top']);
+    expect(deleted).toEqual([201, 202, 203]);
+
+    // 6. Stop -> deletes 204, leaves final surrender message
+    await runCmd(['stop']);
+    expect(deleted).toEqual([201, 202, 203, 204]);
+    expect(await paroliere.getActiveGame(8888)).toBeNull();
   });
 });

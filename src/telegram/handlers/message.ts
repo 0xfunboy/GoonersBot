@@ -238,43 +238,96 @@ export async function handleMessage(
           userHandle: person.userHandle,
           name: person.userHandle,
         };
+        const prevAllIds = [
+          ...(activeParoliere.lastBoardMessageIds ?? []),
+          ...(activeParoliere.transientMessageIds ?? []),
+        ];
+        const prevTransientIds = [...(activeParoliere.transientMessageIds ?? [])];
+
+        const paroliereGuessTracking = (status: string, roundNumber?: number) =>
+          status === 'game_won' || status === 'word_hit' || status === 'game_over'
+            ? prevAllIds.length > 0
+              ? { replaceMessageIds: prevAllIds }
+              : {}
+            : status === 'invalid'
+              ? {
+                  ...(prevTransientIds.length > 0 ? { replaceMessageIds: prevTransientIds } : {}),
+                  onSentMessageIds: (ids: number[]) =>
+                    services.paroliere!.setTransientMessageIds(
+                      context.chatId,
+                      activeParoliere.roundNumber,
+                      ids,
+                    ),
+                }
+              : roundNumber !== undefined
+                ? {
+                    ...(prevAllIds.length > 0 ? { replaceMessageIds: prevAllIds } : {}),
+                    onSentMessageIds: (ids: number[]) =>
+                      services.paroliere!.setBoardMessageIds(context.chatId, roundNumber, ids),
+                  }
+                : {};
 
         if (intent.type === 'letter_guess') {
           const result = await services.paroliere.guess(context.chatId, player, intent.letter);
-          await ctx.reply(result.message, { parse_mode: 'HTML' }).catch(async () => {
-            await ctx.reply(result.message.replace(/<[^>]+>/g, ''));
+          await sendResponse(ctx, {
+            text: result.message,
+            textFormat: 'html',
+            ...paroliereGuessTracking(result.status, result.game?.roundNumber),
           });
           return;
         }
 
         if (intent.type === 'word_guess') {
           const result = await services.paroliere.guess(context.chatId, player, intent.word);
-          await ctx.reply(result.message, { parse_mode: 'HTML' }).catch(async () => {
-            await ctx.reply(result.message.replace(/<[^>]+>/g, ''));
+          await sendResponse(ctx, {
+            text: result.message,
+            textFormat: 'html',
+            ...paroliereGuessTracking(result.status, result.game?.roundNumber),
           });
           return;
         }
 
         if (intent.type === 'request_hint') {
+          const willUnlockBoard = activeParoliere.cluesRevealed < activeParoliere.clues.length;
           const hintMsg = await services.paroliere.unlockHint(context.chatId);
-          await ctx.reply(hintMsg, { parse_mode: 'HTML' }).catch(async () => {
-            await ctx.reply(hintMsg.replace(/<[^>]+>/g, ''));
+          await sendResponse(ctx, {
+            text: hintMsg,
+            textFormat: 'html',
+            ...(willUnlockBoard
+              ? {
+                  ...(prevAllIds.length > 0 ? { replaceMessageIds: prevAllIds } : {}),
+                  onSentMessageIds: (ids: number[]) =>
+                    services.paroliere!.setBoardMessageIds(
+                      context.chatId,
+                      activeParoliere.roundNumber,
+                      ids,
+                    ),
+                }
+              : {
+                  ...(prevTransientIds.length > 0 ? { replaceMessageIds: prevTransientIds } : {}),
+                  onSentMessageIds: (ids: number[]) =>
+                    services.paroliere!.setTransientMessageIds(
+                      context.chatId,
+                      activeParoliere.roundNumber,
+                      ids,
+                    ),
+                }),
           });
           return;
         }
 
         if (intent.type === 'request_leaderboard') {
           const lbMsg = await services.paroliere.getLeaderboardText(context.chatId);
-          await ctx.reply(lbMsg, { parse_mode: 'HTML' }).catch(async () => {
-            await ctx.reply(lbMsg.replace(/<[^>]+>/g, ''));
-          });
+          await sendResponse(ctx, { text: lbMsg, textFormat: 'html' });
           return;
         }
 
         if (intent.type === 'request_stop') {
           const stopMsg = await services.paroliere.stopRound(context.chatId, player);
-          await ctx.reply(stopMsg, { parse_mode: 'HTML' }).catch(async () => {
-            await ctx.reply(stopMsg.replace(/<[^>]+>/g, ''));
+          await sendResponse(ctx, {
+            text: stopMsg,
+            textFormat: 'html',
+            ...(prevAllIds.length > 0 ? { replaceMessageIds: prevAllIds } : {}),
           });
           return;
         }
@@ -296,6 +349,38 @@ export async function handleMessage(
           userHandle: person.userHandle,
           name: person.userHandle,
         };
+        const prevAllIds = [
+          ...(activeCruciverba.lastBoardMessageIds ?? []),
+          ...(activeCruciverba.transientMessageIds ?? []),
+        ];
+        const prevTransientIds = [...(activeCruciverba.transientMessageIds ?? [])];
+
+        const cruciverbaGuessTracking = (
+          hasImage: boolean,
+          status: string,
+          roundNumber?: number,
+        ) =>
+          hasImage
+            ? status === 'game_won'
+              ? prevAllIds.length > 0
+                ? { replaceMessageIds: prevAllIds }
+                : {}
+              : roundNumber !== undefined
+                ? {
+                    ...(prevAllIds.length > 0 ? { replaceMessageIds: prevAllIds } : {}),
+                    onSentMessageIds: (ids: number[]) =>
+                      services.cruciverba!.setBoardMessageIds(context.chatId, roundNumber, ids),
+                  }
+                : {}
+            : {
+                ...(prevTransientIds.length > 0 ? { replaceMessageIds: prevTransientIds } : {}),
+                onSentMessageIds: (ids: number[]) =>
+                  services.cruciverba!.setTransientMessageIds(
+                    context.chatId,
+                    activeCruciverba.roundNumber,
+                    ids,
+                  ),
+              };
 
         if (intent.type === 'slot_guess') {
           const result = await services.cruciverba.guess(
@@ -307,6 +392,11 @@ export async function handleMessage(
             text: result.message,
             textFormat: 'html',
             ...(result.imageBuffer ? { imageBuffer: result.imageBuffer } : {}),
+            ...cruciverbaGuessTracking(
+              Boolean(result.imageBuffer),
+              result.status,
+              result.game?.roundNumber,
+            ),
           });
           return;
         }
@@ -317,6 +407,11 @@ export async function handleMessage(
             text: result.message,
             textFormat: 'html',
             ...(result.imageBuffer ? { imageBuffer: result.imageBuffer } : {}),
+            ...cruciverbaGuessTracking(
+              Boolean(result.imageBuffer),
+              result.status,
+              result.game?.roundNumber,
+            ),
           });
           return;
         }
@@ -331,6 +426,13 @@ export async function handleMessage(
             text: hint.text,
             textFormat: 'html',
             ...(hint.imageBuffer ? { imageBuffer: hint.imageBuffer } : {}),
+            ...(hint.imageBuffer && hint.roundNumber !== undefined
+              ? {
+                  ...(prevAllIds.length > 0 ? { replaceMessageIds: prevAllIds } : {}),
+                  onSentMessageIds: (ids: number[]) =>
+                    services.cruciverba!.setBoardMessageIds(context.chatId, hint.roundNumber!, ids),
+                }
+              : {}),
           });
           return;
         }
@@ -341,6 +443,17 @@ export async function handleMessage(
             text: status.text,
             textFormat: 'html',
             ...(status.imageBuffer ? { imageBuffer: status.imageBuffer } : {}),
+            ...(status.imageBuffer && status.roundNumber !== undefined
+              ? {
+                  ...(prevAllIds.length > 0 ? { replaceMessageIds: prevAllIds } : {}),
+                  onSentMessageIds: (ids: number[]) =>
+                    services.cruciverba!.setBoardMessageIds(
+                      context.chatId,
+                      status.roundNumber!,
+                      ids,
+                    ),
+                }
+              : {}),
           });
           return;
         }
@@ -357,6 +470,9 @@ export async function handleMessage(
             text: stopped.text,
             textFormat: 'html',
             ...(stopped.imageBuffer ? { imageBuffer: stopped.imageBuffer } : {}),
+            ...(stopped.imageBuffer && prevAllIds.length > 0
+              ? { replaceMessageIds: prevAllIds }
+              : {}),
           });
           return;
         }

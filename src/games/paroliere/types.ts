@@ -49,6 +49,8 @@ export interface ParoliereGameState {
   maxErrors: number;
   currentStrikes: number;
   status: 'active' | 'won' | 'lost' | 'cancelled';
+  lastBoardMessageIds?: number[];
+  transientMessageIds?: number[];
   starter: {
     telegramId: number;
     userHandle: string;

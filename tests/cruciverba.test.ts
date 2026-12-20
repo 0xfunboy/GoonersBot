@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { CURATED_CRUCIVERBA_THEMES } from '../src/games/cruciverba/bank.js';
 import {
   generateCrosswordLayout,
@@ -9,6 +9,7 @@ import { renderCruciverbaJpg } from '../src/games/cruciverba/renderer.js';
 import { CruciverbaRepository } from '../src/games/cruciverba/repository.js';
 import { CruciverbaService } from '../src/games/cruciverba/service.js';
 import { cruciverbaCommand } from '../src/telegram/handlers/commands/cruciverba.js';
+import { localizeResponse, sendResponse } from '../src/telegram/render.js';
 import type { ChatContext, IncomingMessage, Person } from '../src/domain/types.js';
 import type { HandlerInput } from '../src/telegram/handlers/types.js';
 import type { Services } from '../src/services/index.js';
@@ -203,5 +204,104 @@ describe('Cruciverba renderer, intent, service, and command', () => {
 
     const stopRes = await cruciverbaCommand.handle(input(['stop']));
     expect(stopRes?.imageBuffer).toBeDefined();
+  });
+
+  it('tracks and deletes previous board and transient messages across a Cruciverba lifecycle', async () => {
+    const repo = new CruciverbaRepository();
+    const cruciverba = new CruciverbaService(repo);
+    const services = {
+      cruciverba,
+      getLanguage: async () => 'it',
+      localizer: { t: () => undefined },
+    } as unknown as Services;
+    const person: Person = { telegramId: 1, userHandle: '@tester' };
+    const context: ChatContext = {
+      chatId: 777,
+      isGroup: true,
+      isBotMentioned: true,
+      isGroupAdmin: false,
+      isReplyToBot: false,
+    };
+
+    let nextMsgId = 100;
+    const deleted: number[] = [];
+    const ctx = {
+      chat: { id: 777 },
+      message: { message_id: 1 },
+      api: {
+        deleteMessage: vi.fn(async (_chatId: number, messageId: number) => {
+          deleted.push(messageId);
+          return true;
+        }),
+      },
+      replyWithPhoto: vi.fn(async () => ({ message_id: ++nextMsgId })),
+      reply: vi.fn(async () => ({ message_id: ++nextMsgId })),
+    };
+
+    const runCmd = async (args: string[]) => {
+      const res = await cruciverbaCommand.handle({
+        services,
+        person,
+        context,
+        message: { messageText: `/c ${args.join(' ')}`, timestamp: new Date() } as IncomingMessage,
+        args,
+        botUsername: 'GooNeuroBot',
+        addressed: true,
+      });
+      if (!res) return undefined;
+      const localized = await localizeResponse(services, 777, res);
+      await sendResponse(ctx as never, localized);
+      return res;
+    };
+
+    // 1. Start round -> photo 101 (+ overflow clues 102 if > 1000 chars)
+    await runCmd([]);
+    const startGame = await cruciverba.getActiveGame(777);
+    const boardIds1 = [...(startGame?.lastBoardMessageIds ?? [])];
+    expect(boardIds1.length).toBeGreaterThanOrEqual(1);
+    expect(deleted).toEqual([]);
+
+    // 2. First wrong guess -> keeps board untouched, records transient
+    const firstWord = startGame!.words[0]!;
+    await runCmd([`${firstWord.number}${firstWord.direction}`, 'ZZZQQQ']);
+    const afterMiss1 = await cruciverba.getActiveGame(777);
+    expect(deleted).toEqual([]);
+    expect(afterMiss1?.lastBoardMessageIds).toEqual(boardIds1);
+    expect(afterMiss1?.transientMessageIds).toHaveLength(1);
+    const miss1Id = afterMiss1!.transientMessageIds![0]!;
+
+    // 3. Second wrong guess -> deletes only first wrong-guess message, preserves board
+    await runCmd([`${firstWord.number}${firstWord.direction}`, 'XXXYYY']);
+    const afterMiss2 = await cruciverba.getActiveGame(777);
+    expect(deleted).toEqual([miss1Id]);
+    expect(afterMiss2?.lastBoardMessageIds).toEqual(boardIds1);
+    expect(afterMiss2?.transientMessageIds).toHaveLength(1);
+    const miss2Id = afterMiss2!.transientMessageIds![0]!;
+
+    // 4. Solve a word -> deletes previous board + transient wrong guess, records new board IDs
+    await runCmd([`${firstWord.number}${firstWord.direction}`, firstWord.word]);
+    const afterSolve = await cruciverba.getActiveGame(777);
+    expect(deleted).toEqual(expect.arrayContaining([...boardIds1, miss1Id, miss2Id]));
+    const boardIds2 = [...(afterSolve?.lastBoardMessageIds ?? [])];
+    expect(boardIds2.length).toBeGreaterThanOrEqual(1);
+    expect(afterSolve?.transientMessageIds).toEqual([]);
+
+    // 5. Leaderboard -> does NOT delete active board
+    const deletedBeforeTop = [...deleted];
+    await runCmd(['top']);
+    expect(deleted).toEqual(deletedBeforeTop);
+
+    // 6. Hint -> deletes previous board, includes remaining clues, records new board IDs
+    const hintRes = await runCmd(['indizio']);
+    expect(hintRes?.rawText).toMatch(/ORIZZONTALI|VERTICALI/);
+    expect(deleted).toEqual(expect.arrayContaining(boardIds2));
+    const afterHint = await cruciverba.getActiveGame(777);
+    const boardIds3 = [...(afterHint?.lastBoardMessageIds ?? [])];
+    expect(boardIds3.length).toBeGreaterThanOrEqual(1);
+
+    // 7. Stop -> deletes previous board, leaves final solution message
+    await runCmd(['stop']);
+    expect(deleted).toEqual(expect.arrayContaining(boardIds3));
+    expect(await cruciverba.getActiveGame(777)).toBeNull();
   });
 });

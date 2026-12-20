@@ -27,6 +27,22 @@ export class ParoliereService {
     return this.repo.getActiveGame(chatId);
   }
 
+  async setBoardMessageIds(
+    chatId: number,
+    roundNumber: number,
+    messageIds: number[],
+  ): Promise<void> {
+    return this.repo.setBoardMessageIds(chatId, roundNumber, messageIds);
+  }
+
+  async setTransientMessageIds(
+    chatId: number,
+    roundNumber: number,
+    messageIds: number[],
+  ): Promise<void> {
+    return this.repo.setTransientMessageIds(chatId, roundNumber, messageIds);
+  }
+
   async startRound(
     chatId: number,
     starter: ParolierePlayer,
