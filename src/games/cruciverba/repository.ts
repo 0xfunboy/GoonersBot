@@ -121,6 +121,7 @@ export class CruciverbaRepository {
     player: CruciverbaPlayer,
     points: number,
     completedPuzzle: boolean,
+    wordsCount = 1,
   ): Promise<CruciverbaScore> {
     const key = `${chatId}:${player.telegramId}`;
     const now = new Date();
@@ -138,7 +139,7 @@ export class CruciverbaRepository {
           },
           $inc: {
             totalPoints: points,
-            wordsSolved: 1,
+            wordsSolved: wordsCount,
             puzzlesCompleted: completedPuzzle ? 1 : 0,
           },
         },
@@ -158,7 +159,7 @@ export class CruciverbaRepository {
       lastPlayedAt: now,
     };
     current.totalPoints += points;
-    current.wordsSolved += 1;
+    current.wordsSolved += wordsCount;
     current.puzzlesCompleted += completedPuzzle ? 1 : 0;
     current.lastPlayedAt = now;
     current.userHandle = handle;

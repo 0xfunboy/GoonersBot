@@ -386,7 +386,26 @@ export async function handleMessage(
           const result = await services.cruciverba.guess(
             context.chatId,
             player,
-            `${intent.number}${intent.direction} ${intent.word}`,
+            `${intent.number}${intent.direction ?? ''} ${intent.word}`,
+          );
+          await sendResponse(ctx, {
+            text: result.message,
+            textFormat: 'html',
+            ...(result.imageBuffer ? { imageBuffer: result.imageBuffer } : {}),
+            ...cruciverbaGuessTracking(
+              Boolean(result.imageBuffer),
+              result.status,
+              result.game?.roundNumber,
+            ),
+          });
+          return;
+        }
+
+        if (intent.type === 'batch_guess') {
+          const result = await services.cruciverba.guessBatch(
+            context.chatId,
+            player,
+            intent.guesses,
           );
           await sendResponse(ctx, {
             text: result.message,

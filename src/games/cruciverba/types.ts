@@ -63,8 +63,15 @@ export interface CruciverbaScore {
   lastPlayedAt: Date;
 }
 
+export interface CruciverbaSlotGuessEntry {
+  number: number;
+  direction?: CruciverbaDirection;
+  word: string;
+}
+
 export type CruciverbaIntent =
-  | { type: 'slot_guess'; number: number; direction: CruciverbaDirection; word: string }
+  | { type: 'slot_guess'; number: number; direction?: CruciverbaDirection; word: string }
+  | { type: 'batch_guess'; guesses: CruciverbaSlotGuessEntry[] }
   | { type: 'word_guess'; word: string }
   | { type: 'request_hint'; number?: number; direction?: CruciverbaDirection }
   | { type: 'request_grid' }

@@ -304,4 +304,134 @@ describe('Cruciverba renderer, intent, service, and command', () => {
     expect(deleted).toEqual(expect.arrayContaining(boardIds3));
     expect(await cruciverba.getActiveGame(777)).toBeNull();
   });
+
+  it('parses multi-line batch guesses, uncertainty ?, notes/emojis, and 0-for-O typos', () => {
+    expect(
+      classifyCruciverbaIntent(
+        '2O linux\n4O token (but not sure)\n5O cloud\n6O macchina di turing ☺️\n7O buffer? \n9O frame',
+        { isReplyToBot: true },
+      ),
+    ).toEqual({
+      type: 'batch_guess',
+      guesses: [
+        { number: 2, direction: 'O', word: 'LINUX' },
+        { number: 4, direction: 'O', word: 'TOKEN' },
+        { number: 5, direction: 'O', word: 'CLOUD' },
+        { number: 6, direction: 'O', word: 'MACCHINADITURING' },
+        { number: 7, direction: 'O', word: 'BUFFER' },
+        { number: 9, direction: 'O', word: 'FRAME' },
+      ],
+    });
+
+    expect(classifyCruciverbaIntent('20 linux', { isReplyToBot: true })).toEqual({
+      type: 'slot_guess',
+      number: 20,
+      word: 'LINUX',
+    });
+    expect(classifyCruciverbaIntent('20 minuti', { isReplyToBot: false })).toEqual({
+      type: 'assistant_message',
+    });
+    expect(classifyCruciverbaIntent('7O buffer?', { isReplyToBot: false })).toEqual({
+      type: 'slot_guess',
+      number: 7,
+      direction: 'O',
+      word: 'BUFFER',
+    });
+  });
+
+  it('resolves bare/typo slot numbers and processes multi-word batch guesses cleanly', async () => {
+    const repo = new CruciverbaRepository();
+    const service = new CruciverbaService(repo);
+    const starter = { telegramId: 1, userHandle: '@starter' };
+    const player = { telegramId: 2, userHandle: '@frenciula' };
+
+    const started = await service.startRound(1001, starter);
+    const game = started.game;
+    game.words = [
+      {
+        number: 2,
+        direction: 'O',
+        row: 0,
+        col: 0,
+        word: 'LINUX',
+        clue: 'OS open source',
+        solved: false,
+        revealedIndices: [],
+      },
+      {
+        number: 4,
+        direction: 'O',
+        row: 2,
+        col: 0,
+        word: 'TOKEN',
+        clue: 'Unità AI',
+        solved: false,
+        revealedIndices: [],
+      },
+      {
+        number: 5,
+        direction: 'O',
+        row: 4,
+        col: 0,
+        word: 'CLOUD',
+        clue: 'Nuvola',
+        solved: false,
+        revealedIndices: [],
+      },
+      {
+        number: 6,
+        direction: 'O',
+        row: 6,
+        col: 0,
+        word: 'ROBOT',
+        clue: 'Macchina',
+        solved: false,
+        revealedIndices: [],
+      },
+      {
+        number: 10,
+        direction: 'V',
+        row: 0,
+        col: 0,
+        word: 'OLIO',
+        clue: 'Oro liquido',
+        solved: false,
+        revealedIndices: [],
+      },
+    ];
+    await repo.saveGame(game);
+
+    // 20 -> typo for 2O
+    const typoRes = await service.guess(1001, starter, '20 linux');
+    expect(typoRes.status).toBe('word_solved');
+    expect(typoRes.message).toContain('2O: LINUX');
+
+    // 10 -> bare exact match for 10V
+    const bareRes = await service.guess(1001, starter, '10 olio');
+    expect(bareRes.status).toBe('word_solved');
+    expect(bareRes.message).toContain('10V: OLIO');
+
+    // Batch guess with already-solved, two hits, one miss, and one nonexistent slot
+    const batchRes = await service.guessBatch(1001, player, [
+      { number: 2, direction: 'O', word: 'LINUX' },
+      { number: 4, direction: 'O', word: 'TOKEN' },
+      { number: 5, direction: 'O', word: 'CLOUD' },
+      { number: 6, direction: 'O', word: 'MACCHINADITURING' },
+      { number: 99, direction: 'O', word: 'TEST' },
+    ]);
+    expect(batchRes.status).toBe('word_solved');
+    expect(batchRes.pointsAwarded).toBe(10); // TOKEN (5) + CLOUD (5)
+    expect(batchRes.imageBuffer).toBeDefined();
+    expect(batchRes.message).toContain('2O');
+    expect(batchRes.message).toContain('già risolta');
+    expect(batchRes.message).toContain('4O: TOKEN');
+    expect(batchRes.message).toContain('5O: CLOUD');
+    expect(batchRes.message).toContain('MACCHINADITURING');
+    expect(batchRes.message).toContain('99O');
+
+    const lb = await repo.getLeaderboard(1001, 10);
+    const frenciulaScore = lb.find((s) => s.telegramId === 2);
+    expect(frenciulaScore?.totalPoints).toBe(10);
+    expect(frenciulaScore?.wordsSolved).toBe(2);
+  });
 });

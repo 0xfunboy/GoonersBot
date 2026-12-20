@@ -1,14 +1,16 @@
 import type { LLMProvider } from '../../providers/llm/types.js';
 import { generateCruciverbaPuzzle } from './generator.js';
-import { parseCruciverbaSlot } from './intent.js';
+import { parseCruciverbaSlot, parseSlotGuessLine } from './intent.js';
 import { normalizeCrosswordWord } from './layout.js';
 import { renderCruciverbaJpg } from './renderer.js';
 import { CruciverbaRepository } from './repository.js';
 import type {
+  CruciverbaDirection,
   CruciverbaGameState,
   CruciverbaGuessResult,
   CruciverbaPlacedWord,
   CruciverbaPlayer,
+  CruciverbaSlotGuessEntry,
 } from './types.js';
 
 function escapeHtml(text: string): string {
@@ -106,6 +108,33 @@ export class CruciverbaService {
     return { text: header, imageBuffer, game };
   }
 
+  private resolveSlot(
+    game: CruciverbaGameState,
+    number: number,
+    direction?: CruciverbaDirection,
+    guessedWord?: string,
+  ): CruciverbaPlacedWord | undefined {
+    if (direction) {
+      return game.words.find((w) => w.number === number && w.direction === direction);
+    }
+    const exact = game.words.filter((w) => w.number === number);
+    if (exact.length === 1) return exact[0];
+    if (exact.length > 1) {
+      const unsolved = exact.filter((w) => !w.solved);
+      if (guessedWord) {
+        const matchWord = unsolved.find((w) => w.word === guessedWord);
+        if (matchWord) return matchWord;
+      }
+      if (unsolved.length === 1) return unsolved[0];
+      return exact[0];
+    }
+    if (number >= 10 && number % 10 === 0) {
+      const base = Math.floor(number / 10);
+      return game.words.find((w) => w.number === base && w.direction === 'O');
+    }
+    return undefined;
+  }
+
   async guess(
     chatId: number,
     player: CruciverbaPlayer,
@@ -122,34 +151,20 @@ export class CruciverbaService {
     }
 
     const trimmed = rawInput.trim();
-    const slotMatch = trimmed.match(
-      /^(\d{1,2}\s*(?:o|v|orizz(?:ontal[ei])?|vert(?:ical[ei])?|a|d|across|down))\s*[:\-–]?\s+(.+)$/i,
-    );
+    const parsedLine = parseSlotGuessLine(trimmed, true);
 
     let targetSlot: CruciverbaPlacedWord | undefined;
     let guessedWord = '';
 
-    if (slotMatch?.[1] && slotMatch[2]) {
-      const parsedSlot = parseCruciverbaSlot(slotMatch[1]);
-      if (!parsedSlot) {
-        return {
-          status: 'invalid',
-          player,
-          pointsAwarded: 0,
-          message:
-            'Formato non valido. Usa per esempio <code>1O PAROLA</code> oppure <code>3V PAROLA</code>.',
-          game,
-        };
-      }
-      targetSlot = game.words.find(
-        (w) => w.number === parsedSlot.number && w.direction === parsedSlot.direction,
-      );
+    if (parsedLine) {
+      targetSlot = this.resolveSlot(game, parsedLine.number, parsedLine.direction, parsedLine.word);
       if (!targetSlot) {
+        const label = `${parsedLine.number}${parsedLine.direction ?? ''}`;
         return {
           status: 'slot_not_found',
           player,
           pointsAwarded: 0,
-          message: `Non esiste nessuna definizione <b>${parsedSlot.number}${parsedSlot.direction}</b> in questo cruciverba.`,
+          message: `Non esiste nessuna definizione <b>${escapeHtml(label)}</b> in questo cruciverba.`,
           game,
         };
       }
@@ -162,7 +177,7 @@ export class CruciverbaService {
           game,
         };
       }
-      guessedWord = normalizeCrosswordWord(slotMatch[2]);
+      guessedWord = parsedLine.word;
     } else {
       guessedWord = normalizeCrosswordWord(trimmed);
       if (guessedWord.length < 2) {
@@ -242,6 +257,121 @@ export class CruciverbaService {
       message: text,
       imageBuffer,
       game,
+    };
+  }
+
+  async guessBatch(
+    chatId: number,
+    player: CruciverbaPlayer,
+    entries: CruciverbaSlotGuessEntry[],
+  ): Promise<CruciverbaGuessResult> {
+    const game = await this.repo.getActiveGame(chatId);
+    if (!game) {
+      return {
+        status: 'no_active_game',
+        player,
+        pointsAwarded: 0,
+        message: 'Nessun cruciverba attivo. Avviane uno con <code>/cruciverba</code>!',
+      };
+    }
+
+    const now = new Date();
+    const seen = new Set<string>();
+    const feedback: string[] = [];
+    let solvedCount = 0;
+    let totalPoints = 0;
+    let wrongCount = 0;
+
+    for (const entry of entries) {
+      const dedupeKey = `${entry.number}${entry.direction ?? ''}:${entry.word}`;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+
+      const slot = this.resolveSlot(game, entry.number, entry.direction, entry.word);
+      if (!slot) {
+        feedback.push(`⚠️ <b>${entry.number}${entry.direction ?? ''}</b> inesistente`);
+        continue;
+      }
+
+      const label = `${slot.number}${slot.direction}`;
+      if (slot.solved) {
+        feedback.push(`ℹ️ <b>${label}</b> già risolta (${escapeHtml(slot.word)})`);
+        continue;
+      }
+
+      if (slot.word === entry.word) {
+        slot.solved = true;
+        slot.solvedBy = player.userHandle || player.name || 'giocatore';
+        slot.solvedAt = now;
+        game.lastSolvedKey = label;
+        const pts = slot.word.length;
+        solvedCount += 1;
+        totalPoints += pts;
+        feedback.push(`✅ <b>${label}: ${escapeHtml(slot.word)}</b> (+${pts} pt)`);
+      } else {
+        wrongCount += 1;
+        feedback.push(
+          `❌ <b>${label}: ${escapeHtml(entry.word)}</b> non corretta (${slot.word.length} lettere)`,
+        );
+      }
+    }
+
+    game.lastActivityAt = now;
+    game.wrongAttempts += wrongCount;
+
+    const remaining = game.words.filter((w) => !w.solved);
+    const completed = solvedCount > 0 && remaining.length === 0;
+    if (completed) {
+      totalPoints += 5;
+      game.status = 'won';
+    }
+
+    await this.repo.saveGame(game);
+
+    if (solvedCount === 0) {
+      return {
+        status: 'word_miss',
+        player,
+        pointsAwarded: 0,
+        message: feedback.join('\n') || 'Nessuna risposta valida trovata.',
+        game,
+      };
+    }
+
+    const score = await this.repo.recordScore(chatId, player, totalPoints, completed, solvedCount);
+    const imageBuffer = await renderCruciverbaJpg(game, { revealAll: completed });
+
+    if (completed) {
+      return {
+        status: 'game_won',
+        player,
+        pointsAwarded: totalPoints,
+        imageBuffer,
+        game,
+        message: [
+          `🏆 <b>CRUCIVERBA COMPLETATO!</b>`,
+          ...feedback,
+          `Punti assegnati a <b>${escapeHtml(player.userHandle)}</b>: <b>+${totalPoints} pt</b> (bonus chiusura +5) · Totale: <b>${score.totalPoints} pt</b>`,
+          '',
+          `📊 Classifica: <code>/c top</code> · Nuova sfida: <code>/cruciverba nuova [tema]</code>`,
+        ].join('\n'),
+      };
+    }
+
+    return {
+      status: 'word_solved',
+      player,
+      pointsAwarded: totalPoints,
+      imageBuffer,
+      game,
+      message: [
+        `🧩 <b>Risposte di ${escapeHtml(player.userHandle)}</b> (+${totalPoints} pt, totale ${score.totalPoints} pt):`,
+        ...feedback,
+        '',
+        `Mancano <b>${remaining.length}</b> parole.`,
+        '',
+        this.formatClues(game, true),
+      ].join('\n'),
     };
   }
 
