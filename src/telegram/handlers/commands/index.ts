@@ -17,6 +17,7 @@ import {
   conversationtrackerCommand,
   autoengageCommand,
   autopostCommand,
+  imageautopostCommand,
   linkmediaCommand,
 } from './toggles.js';
 import { newsCommand } from './news.js';
@@ -60,6 +61,7 @@ export const commandHandlers: CommandSpec[] = [
   conversationtrackerCommand,
   autoengageCommand,
   autopostCommand,
+  imageautopostCommand,
   linkmediaCommand,
   newsCommand,
   imageCommand,

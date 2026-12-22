@@ -683,6 +683,7 @@ export class Services {
       conversationTracker: env.CONVERSATION_TRACKER_DEFAULT_ENABLED,
       autoengage: env.AUTOENGAGE_DEFAULT_ENABLED,
       autopost: env.AUTOPOST_DEFAULT_ENABLED,
+      imageAutopost: false,
       nsfwMode: env.LLM_NSFW_DEFAULT_MODE,
     });
     await this.modes.seedDefaults(context.chatId);

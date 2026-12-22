@@ -2,7 +2,7 @@
 
 > GENERATED FILE — update `src/telegram/handlers/commands/helpCatalog.ts` or the command registry, then run `pnpm docs:commands`.
 
-Static commands: **59**. Capability Forge may install additional dynamic commands at runtime; use `/capabilities` for built-in readiness and installed recipes.
+Static commands: **60**. Capability Forge may install additional dynamic commands at runtime; use `/capabilities` for built-in readiness and installed recipes.
 
 Access model: `admin` means group administrator **or** bot admin; `bot admin` means either a bootstrap/root handle from `ADMIN_HANDLES` or a runtime grant persisted by immutable Telegram user ID; `learn admin` means bot admin or an immutable local-development admin ID. Except for `/start`, `/tos`/`/terms`, and `/help`, commands also pass through the approval gate.
 
@@ -44,7 +44,7 @@ Attiva/disattiva le risposte spontanee quando il bot non viene menzionato dirett
 
 #### `/autopost`
 
-Attiva/disattiva i post autonomi periodici della chat (news e/o immagini secondo configurazione).
+Attiva/disattiva i post autonomi periodici di news della chat (separato dalle immagini generate).
 
 - **Accesso:** admin
 - **Alias registrati:** `/autopubblica`
@@ -62,6 +62,13 @@ Apre la tastiera delle modalità della chat che possono essere eliminate.
 
 - **Accesso:** admin
 - **Alias registrati:** `/eliminamodalita`
+
+#### `/imageautopost`
+
+Attiva/disattiva la pubblicazione autonoma di immagini generate in questa chat (indipendente da /autopost).
+
+- **Accesso:** admin
+- **Alias registrati:** `/autoimmagini`, `/imgautopost`
 
 #### `/language`
 
@@ -473,7 +480,7 @@ Toggle spontaneous replies when the bot is not directly addressed; group quotas 
 
 #### `/autopost`
 
-Toggle scheduled autonomous posts for the chat (news and/or images according to configuration).
+Toggle scheduled autonomous news posts for the chat (separate from generated images).
 
 - **Access:** admin
 - **Registered aliases:** `/autopubblica`
@@ -491,6 +498,13 @@ Open the keyboard of chat modes that can be deleted.
 
 - **Access:** admin
 - **Registered aliases:** `/eliminamodalita`
+
+#### `/imageautopost`
+
+Toggle scheduled autonomous generated-image posts for this chat (independent from /autopost).
+
+- **Access:** admin
+- **Registered aliases:** `/autoimmagini`, `/imgautopost`
 
 #### `/language`
 
@@ -902,7 +916,7 @@ Activa/desactiva respuestas espontáneas cuando el bot no es mencionado directam
 
 #### `/autopost`
 
-Activa/desactiva las publicaciones autónomas programadas del chat (noticias y/o imágenes según configuración).
+Activa/desactiva las publicaciones autónomas de noticias del chat (separado de las imágenes generadas).
 
 - **Acceso:** admin
 - **Alias registrados:** `/autopubblica`
@@ -920,6 +934,13 @@ Abre el teclado de modos del chat que se pueden eliminar.
 
 - **Acceso:** admin
 - **Alias registrados:** `/eliminamodalita`
+
+#### `/imageautopost`
+
+Activa/desactiva la publicación autónoma de imágenes generadas en este chat (independiente de /autopost).
+
+- **Acceso:** admin
+- **Alias registrados:** `/autoimmagini`, `/imgautopost`
 
 #### `/language`
 

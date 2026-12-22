@@ -208,7 +208,7 @@ async function main(): Promise<void> {
     for (const c of chats) {
       if (services.isFreePlan(await services.planForChat(c.chatId))) continue;
       if (Math.random() >= config.auto.autopostProbability) continue;
-      const post = await services.autonomousPoster.compose(c.language, undefined, {
+      const post = await services.autonomousPoster.compose(c.language, 'news', {
         chatId: c.chatId,
       });
       if (!post) continue;
@@ -231,7 +231,7 @@ async function main(): Promise<void> {
     }
   };
   const generatedImageTick = async (): Promise<void> => {
-    const chats = await storage.chats.listForAutopost(services.access.list().chats);
+    const chats = await storage.chats.listForImageAutopost(services.access.list().chats);
     for (const c of chats) {
       const plan = await services.planForChat(c.chatId);
       if (services.isFreePlan(plan)) continue;

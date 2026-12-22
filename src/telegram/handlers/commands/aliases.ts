@@ -27,6 +27,7 @@ const languageAliases: Readonly<Record<string, readonly string[]>> = {
   conversationtracker: ['tracciaconversazione'],
   autoengage: ['autointerventi'],
   autopost: ['autopubblica'],
+  imageautopost: ['autoimmagini', 'imgautopost'],
   linkmedia: ['medialink'],
   news: ['notizie'],
   genera: ['generate', 'foto', 'pic', 'picture'],

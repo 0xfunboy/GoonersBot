@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { GeneratedImagePoster } from '../src/services/generatedImagePoster.js';
+import {
+  autopostCommand,
+  imageautopostCommand,
+} from '../src/telegram/handlers/commands/toggles.js';
 
 describe('GeneratedImagePoster', () => {
   it('uses the complete image pipeline and preserves spoiler plus call telemetry', async () => {
@@ -85,5 +89,33 @@ describe('GeneratedImagePoster', () => {
       generationAttempts: 2,
       visionCalls: 3,
     });
+  });
+
+  it('toggles /autopost and /imageautopost independently', async () => {
+    const switchAutopost = vi.fn().mockResolvedValueOnce(true);
+    const switchImageAutopost = vi.fn().mockResolvedValueOnce(false);
+    const input = {
+      services: { storage: { chats: { switchAutopost, switchImageAutopost } } },
+      person: { telegramId: 1, userHandle: '@admin' },
+      context: {
+        chatId: -1005744382716,
+        isGroup: true,
+        isBotMentioned: true,
+        isGroupAdmin: true,
+        isReplyToBot: false,
+      },
+      message: { messageText: '', timestamp: new Date() },
+      args: [],
+      botUsername: 'GooNeuroBot',
+      addressed: true,
+    };
+
+    const newsRes = await autopostCommand.handle(input as never);
+    const imgRes = await imageautopostCommand.handle(input as never);
+
+    expect(switchAutopost).toHaveBeenCalledWith(-1005744382716);
+    expect(switchImageAutopost).toHaveBeenCalledWith(-1005744382716);
+    expect(newsRes).toEqual({ text: 'autopost_turned_on' });
+    expect(imgRes).toEqual({ text: 'image_autopost_turned_off' });
   });
 });

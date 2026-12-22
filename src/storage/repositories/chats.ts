@@ -6,6 +6,7 @@ export interface ChatDefaults {
   conversationTracker: boolean;
   autoengage: boolean;
   autopost: boolean;
+  imageAutopost?: boolean;
   nsfwMode: NsfwMode;
 }
 
@@ -54,6 +55,7 @@ export class ChatsRepo {
           conversationTracker: defaults.conversationTracker,
           autoengage: defaults.autoengage,
           autopost: defaults.autopost,
+          imageAutopost: defaults.imageAutopost ?? false,
           nsfwMode: defaults.nsfwMode,
           createdAt: now,
         },
@@ -113,6 +115,7 @@ export class ChatsRepo {
                 isStarted: false,
                 autoengage: false,
                 autopost: false,
+                imageAutopost: false,
                 conversationTracker: false,
               }
             : {}),
@@ -269,6 +272,22 @@ export class ChatsRepo {
     return this.toggle(chatId, 'autopost');
   }
 
+  async getImageAutopost(chatId: number): Promise<boolean> {
+    const doc = await this.col.findOne({ chatId }, { projection: { imageAutopost: 1 } });
+    return doc?.imageAutopost ?? false;
+  }
+
+  async setImageAutopost(chatId: number, enabled: boolean): Promise<void> {
+    await this.col.updateOne(
+      { chatId },
+      { $set: { imageAutopost: enabled, updatedAt: new Date() } },
+    );
+  }
+
+  switchImageAutopost(chatId: number): Promise<boolean> {
+    return this.toggle(chatId, 'imageAutopost');
+  }
+
   /** Approved, active Telegram chats with autopost enabled. */
   async listForAutopost(
     approvedChatIds: readonly number[],
@@ -280,6 +299,25 @@ export class ChatsRepo {
           chatId: { $in: [...approvedChatIds] },
           isStarted: true,
           autopost: true,
+          telegramMembershipStatus: { $in: ['member', 'administrator'] },
+        },
+        { projection: { chatId: 1, language: 1 } },
+      )
+      .toArray();
+    return docs.map((d) => ({ chatId: d.chatId, language: d.language }));
+  }
+
+  /** Approved, active Telegram chats with generated-image autopost explicitly enabled. */
+  async listForImageAutopost(
+    approvedChatIds: readonly number[],
+  ): Promise<Array<{ chatId: number; language: string }>> {
+    if (approvedChatIds.length === 0) return [];
+    const docs = await this.col
+      .find(
+        {
+          chatId: { $in: [...approvedChatIds] },
+          isStarted: true,
+          imageAutopost: true,
           telegramMembershipStatus: { $in: ['member', 'administrator'] },
         },
         { projection: { chatId: 1, language: 1 } },
@@ -300,7 +338,7 @@ export class ChatsRepo {
   /** Toggle a boolean flag and return the new value. */
   private async toggle(
     chatId: number,
-    field: 'conversationTracker' | 'autoengage' | 'autopost',
+    field: 'conversationTracker' | 'autoengage' | 'autopost' | 'imageAutopost',
   ): Promise<boolean> {
     const current = await this.col.findOne({ chatId }, { projection: { [field]: 1 } });
     const next = !(current?.[field] ?? false);

@@ -193,9 +193,18 @@ export const COMMAND_HELP: Readonly<Record<string, CommandHelpDefinition>> = {
     category: 'chat',
     usage: l('/autopost', '/autopost', '/autopost'),
     description: l(
-      'Attiva/disattiva i post autonomi periodici della chat (news e/o immagini secondo configurazione).',
-      'Toggle scheduled autonomous posts for the chat (news and/or images according to configuration).',
-      'Activa/desactiva las publicaciones autónomas programadas del chat (noticias y/o imágenes según configuración).',
+      'Attiva/disattiva i post autonomi periodici di news della chat (separato dalle immagini generate).',
+      'Toggle scheduled autonomous news posts for the chat (separate from generated images).',
+      'Activa/desactiva las publicaciones autónomas de noticias del chat (separado de las imágenes generadas).',
+    ),
+  },
+  imageautopost: {
+    category: 'chat',
+    usage: l('/imageautopost', '/imageautopost', '/imageautopost'),
+    description: l(
+      'Attiva/disattiva la pubblicazione autonoma di immagini generate in questa chat (indipendente da /autopost).',
+      'Toggle scheduled autonomous generated-image posts for this chat (independent from /autopost).',
+      'Activa/desactiva la publicación autónoma de imágenes generadas en este chat (independiente de /autopost).',
     ),
   },
   linkmedia: {
