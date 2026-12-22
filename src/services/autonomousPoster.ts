@@ -1,8 +1,9 @@
 import type { AppConfig } from '../config/index.js';
 import { createHash } from 'node:crypto';
+import { z } from 'zod';
 import type { Storage } from '../storage/index.js';
 import type { LLMProvider } from '../providers/llm/types.js';
-import type { NewsService } from '../news/newsService.js';
+import type { NewsService, RankedNewsItem } from '../news/newsService.js';
 import type { ImageFinder } from '../media/imageFinder.js';
 import type { LoreEngine } from '../memory/loreEngine.js';
 import type { GroupQuotaService } from './groupQuota.js';
@@ -10,6 +11,11 @@ import { buildGeneratorSystem } from '../prompts/generator.js';
 import { childLogger } from '../utils/logger.js';
 
 const log = childLogger('autopost');
+
+const NEWS_CURATOR_SCHEMA = z.object({
+  selectedIndex: z.number().int().nullable(),
+  reason: z.string().max(240),
+});
 
 /**
  * Trim to <= maxChars WITHOUT cutting mid-sentence: keep the longest prefix that ends on a sentence
@@ -111,7 +117,7 @@ export class AutonomousPoster {
     }
     const profile = await this.newsProfile(context);
     const candidates = await this.news.ranked(profile);
-    const item = await this.pickUnseenNews(candidates, context?.chatId);
+    const item = await this.pickCuratedUnseenNews(candidates, context?.chatId);
     if (!item) return null;
     log.info(
       {
@@ -128,14 +134,14 @@ export class AutonomousPoster {
       language,
       'You JUST read this news (it is from the last few hours). Talk to the group like you just saw ' +
         'it: open by telling them what happened in your own words and drop the LINK inline right in ' +
-        'the first sentence (paste the raw URL inline, not at the bottom), then a sharp, witty, ' +
-        'intelligent in-character rant. No preamble, no "ecco"/"here is", no neutral summary, do not ' +
-        'Connect the take to the group taste when it fits: waifu/anime, cybersecurity, AI, finance, ' +
-        'crypto, or horny social chaos. Do not force a connection if the headline cannot support it. ' +
-        'announce that you read news. ' +
+        'the first sentence (paste the raw URL inline, not at the bottom), then add a sharp, witty, ' +
+        'intelligent in-character take. No preamble, no "ecco"/"here is", no neutral summary, and ' +
+        'do not announce that you read news. React directly to the substance of the story (AI, ' +
+        'quality cinema/TV series, videogames, cybersecurity, IT or telecoms); never force unrelated ' +
+        'waifu, crypto, or dating jokes onto a serious story. ' +
         'HARD LIMIT: stay UNDER 600 characters total and ALWAYS finish your last sentence (a clean ' +
         'punchline) - never get cut off, never trail into "...". Be punchy, not didascalic. ' +
-        `Why this was selected: topics=${item.matchedTopics.join(', ') || 'freshness only'}; ` +
+        `Why this was selected: topics=${item.matchedTopics.join(', ') || 'curated'}; ` +
         `terms=${item.matchedTerms.slice(0, 6).join(', ') || 'none'}. ` +
         `Headline: "${item.title}". ${item.summary ? `Context: "${item.summary}". ` : ''}` +
         `LINK to paste inline: ${item.link}`,
@@ -147,6 +153,80 @@ export class AutonomousPoster {
     const post: AutoPost = { text };
     if (item.link) post.link = item.link;
     return post;
+  }
+
+  private async pickCuratedUnseenNews(
+    candidates: RankedNewsItem[],
+    chatId?: number,
+  ): Promise<RankedNewsItem | null> {
+    let pool = candidates.slice(0, 12);
+    for (let attempt = 0; attempt < 3 && pool.length > 0; attempt += 1) {
+      const curated = await this.curateNewsCandidates(pool);
+      if (curated.decision === 'reject') {
+        log.info({ chatId, reason: curated.reason }, 'news curator rejected all candidates');
+        return null;
+      }
+      if (curated.decision === 'pick') {
+        const picked = pool[curated.index]!;
+        const key = `news:${normalizeNewsKey(picked.link || picked.title)}`;
+        if (await this.reserve(chatId, 'news', key)) return picked;
+        pool = pool.filter((_, idx) => idx !== curated.index);
+        continue;
+      }
+      // Provider error fallback: pick first unseen pre-filtered ranked item.
+      return this.pickUnseenNews(pool, chatId);
+    }
+    return null;
+  }
+
+  private async curateNewsCandidates(
+    candidates: RankedNewsItem[],
+  ): Promise<
+    | { decision: 'pick'; index: number; reason: string }
+    | { decision: 'reject'; reason: string }
+    | { decision: 'fallback' }
+  > {
+    if (typeof this.llm.jsonCompletion !== 'function') return { decision: 'fallback' };
+    const list = candidates
+      .map(
+        (item, idx) =>
+          `${idx}: [${item.source}] ${item.title}${item.summary ? ` — ${item.summary.slice(0, 160)}` : ''}`,
+      )
+      .join('\n');
+    try {
+      const result = await this.llm.jsonCompletion({
+        system: [
+          'Sei il curatore editoriale di un gruppo Telegram.',
+          'ACCETTA SOLO notizie ad alto valore in questi ambiti:',
+          '- AI / LLM / ricerca AI / modelli / hardware AI',
+          '- Cybersecurity (vulnerabilità, attacchi reali, patch, privacy tecnica, infosec)',
+          '- IT e TLC (fibra, 5G/6G, telecomunicazioni, reti, satellite, cloud, Linux, server, CPU/GPU, chip, software)',
+          '- Videogiochi di spessore (nuove uscite rilevanti, studi seri, tech gaming, industria)',
+          '- Film e Serie TV DI QUALITÀ: fantascienza, storici, guerra, fantasy, thriller d’autore, registi famosi (es. Villeneuve, Nolan, Scorsese, Ridley Scott, Fincher, Miyazaki), serie prestige (HBO, Apple TV, A24, ecc.)',
+          'SCARTA SEMPRE (usa selectedIndex: null se nessun titolo è all’altezza):',
+          '- Politica, governo, parlamento, partiti, manovre fiscali, elezioni',
+          '- Migranti, barconi, gommoni, Lampedusa, cronaca nera, incidenti, maltempo',
+          '- Gossip, celebrity, reality TV, astrologia, oroscopi, app di incontri clickbait',
+          '- Film/serie slop, cinepanettoni, polemiche di botteghino vuote, liste clickbait senza sostanza',
+          'Rispondi SOLO con JSON valido: {"selectedIndex": <indice 0..N-1 o null>, "reason": "<breve motivo>"}.',
+        ].join('\n'),
+        prompt: `Scegli la notizia migliore per il gruppo tra queste (oppure null se nessuna merita):\n\n${list}`,
+        schema: NEWS_CURATOR_SCHEMA,
+        temperature: 0.2,
+        maxTokens: 200,
+      });
+      if (!result) return { decision: 'fallback' };
+      if (result.selectedIndex === null) {
+        return { decision: 'reject', reason: result.reason };
+      }
+      if (result.selectedIndex >= 0 && result.selectedIndex < candidates.length) {
+        return { decision: 'pick', index: result.selectedIndex, reason: result.reason };
+      }
+      return { decision: 'fallback' };
+    } catch (err) {
+      log.warn({ err }, 'news curator LLM failed; falling back to ranked filter');
+      return { decision: 'fallback' };
+    }
   }
 
   private async pickUnseenNews(

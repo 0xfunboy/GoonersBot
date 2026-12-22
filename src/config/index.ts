@@ -542,17 +542,31 @@ const DEFAULT_IMAGE_QUERIES = [
   'anime aesthetic girl',
 ];
 
-// Italy + international, all with reliable pubDate and frequent updates (no stale-entry feeds).
+// Domain-pure tech, AI, IT/TLC, cybersecurity, quality cinema/TV, and videogames feeds
+// (reliable pubDate, frequent updates, no generalist politics/crime/migration cronaca).
 const DEFAULT_RSS_FEEDS = [
+  // Cybersecurity
   'https://feeds.feedburner.com/TheHackersNews',
   'https://www.bleepingcomputer.com/feed/',
+  'https://krebsonsecurity.com/feed/',
+  // AI
   'https://techcrunch.com/category/artificial-intelligence/feed/',
-  'https://www.coindesk.com/arc/outboundfeeds/rss/',
-  'https://www.ansa.it/sito/ansait_rss.xml',
-  'https://www.repubblica.it/rss/homepage/rss2.0.xml',
-  'https://feeds.bbci.co.uk/news/world/rss.xml',
-  'https://www.theguardian.com/world/rss',
-  'https://feeds.bbci.co.uk/news/rss.xml',
+  'https://www.theverge.com/rss/ai-artificial-intelligence/index.xml',
+  // IT & TLC
+  'https://arstechnica.com/feed/',
+  'https://www.punto-informatico.it/feed/',
+  'https://www.hwupgrade.it/rss_news.xml',
+  'https://www.dday.it/rss',
+  // Cinema & Serie TV (qualità/industria)
+  'https://www.indiewire.com/feed/',
+  'https://variety.com/v/film/feed/',
+  'https://variety.com/v/tv/feed/',
+  'https://www.hollywoodreporter.com/c/movies/feed/',
+  'https://www.badtaste.it/tv/feed/',
+  // Videogiochi
+  'https://www.eurogamer.net/feed',
+  'https://www.pcgamer.com/rss/',
+  'https://www.spaziogames.it/feed',
 ];
 
 function csv(value: string | undefined, fallback: string[]): string[] {

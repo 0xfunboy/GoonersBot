@@ -32,65 +32,99 @@ export interface RankedNewsItem extends NewsItem {
 const TOPIC_RULES: { topic: string; weight: number; terms: RegExp[] }[] = [
   {
     topic: 'AI',
-    weight: 3.5,
+    weight: 3.6,
     terms: [
-      /\b(ai|artificial intelligence|intelligenza artificiale|llm|gpt|openai|gemini|claude|ollama)\b/i,
-      /\b(model|modello|neural|machine learning|deep learning|generative|prompt|token|inference)\b/i,
+      /\b(ai|a\.i\.|artificial intelligence|intelligenza artificiale|llm|llms|gpt|openai|gemini|claude|anthropic|deepseek|llama|mistral|qwen|ollama|grok)\b/i,
+      /\b(model|modello|neural|machine learning|deep learning|generative|prompt|token|inference|transformer|agentic|diffusion)\b/i,
     ],
   },
   {
     topic: 'cybersecurity',
-    weight: 3.4,
+    weight: 3.5,
     terms: [
-      /\b(cyber|security|sicurezza|hacker|hackers|hacking|malware|ransomware|phishing|exploit)\b/i,
-      /\b(vulnerability|vulnerabilit|cve|zero-day|breach|data leak|password|botnet|infosec)\b/i,
+      /\b(cyber|cybersecurity|security|sicurezza informatica|hacker|hackers|hacking|malware|ransomware|phishing|exploit|trojan|spyware)\b/i,
+      /\b(vulnerability|vulnerabilit|cve-\d+|zero-day|0-day|breach|data leak|botnet|infosec|ddos|apt|patch)\b/i,
     ],
   },
   {
-    topic: 'waifu/anime',
+    topic: 'IT/TLC',
+    weight: 3.1,
+    terms: [
+      /\b(fibra|ftth|5g|6g|telecomunicazioni|telco|isp|starlink|satellite|banda larga|tim|vodafone|fastweb|iliad|open fiber|router|wi-?fi|networking|bgp|dns)\b/i,
+      /\b(cloud|linux|kernel|server|datacenter|data center|hardware|cpu|gpu|nvidia|amd|intel|tsmc|semiconduttor|semiconductor|chip|asic|open source|devops|software)\b/i,
+    ],
+  },
+  {
+    topic: 'cinema/serie TV',
+    weight: 3.3,
+    terms: [
+      /\b(film|cinema|movie|movies|regista|director|serie tv|tv series|miniserie|sci-?fi|fantascienza|fantasy|guerra|war movie|war drama|storico|historical|thriller|documentario)\b/i,
+      /\b(hbo|apple tv|a24|villeneuve|nolan|tarantino|scorsese|ridley scott|fincher|miyazaki|kubrick|coppola|spielberg|cannes|venezia|venice|oscar|academy awards|trailer|box office)\b/i,
+    ],
+  },
+  {
+    topic: 'videogiochi',
     weight: 3.2,
     terms: [
-      /\b(waifu|anime|manga|vtuber|cosplay|gacha|hentai|ahegao|kawaii|best girl)\b/i,
-      /\b(japan|giappone|tokyo|nintendo|playstation|gaming|otaku|idol)\b/i,
-    ],
-  },
-  {
-    topic: 'finance/crypto',
-    weight: 2.6,
-    terms: [
-      /\b(finance|finanza|market|markets|borsa|stock|stocks|crypto|bitcoin|ethereum|solana)\b/i,
-      /\b(etf|fed|inflation|inflazione|trading|bond|yield|wallet|token|defi|memecoin)\b/i,
-    ],
-  },
-  {
-    topic: 'dating/social chaos',
-    weight: 1.9,
-    terms: [
-      /\b(dating|tinder|onlyfans|instagram|tiktok|influencer|creator|sex|nsfw|adult)\b/i,
-      /\b(figa|ragazza|ragazze|donna|donne|relazioni|relationship|appuntamenti)\b/i,
+      /\b(videogame|videogames|videogioco|videogiochi|gaming|steam|playstation|ps5|ps6|xbox|nintendo|switch|pc gaming|rpg|jrpg|indie|dlc|espansione|patch notes)\b/i,
+      /\b(fromsoftware|valve|rockstar|cd projekt|kojima|capcom|bethesda|sony|unreal engine|godot|cyberpunk|elden ring|gta|baldurs gate|baldur's gate)\b/i,
     ],
   },
 ];
 
+const OFF_TOPIC_PATTERNS: RegExp[] = [
+  /\b(migrant[ie]|barcon[ei]|gommon[ei]|lampedusa|sea\s?watch|alarm\s?phone|scafist[ai]|trafficanti di uomini|naufragio|immigrazion[ei]|sbarch[ei]|canale di sicilia|ong)\b/i,
+  /\b(manovra|legge di bilancio|commissione bilancio|condono|quota\s?64|irpef|elezioni|parlamento|senato|camera dei deputati|governo|meloni|salvini|schlein|conte|partit[oi]|comunist[ai]|fascist[ai]|sondagg[io])\b/i,
+  /\b(cronaca nera|omicidio|femminicidio|stupro|rissa|accoltellat[oi]|incidente stradale|frana|maltempo|allerta meteo|alluvion[ei])\b/i,
+  /\b(oroscop[oi]|astrolog[ia]|zodiaco|astrology|horoscope|grande fratello|sanremo|reality tv|isola dei famosi|kardashian|celebrity gossip|onlyfans|cinepanetton[ei])\b/i,
+];
+
+const DOMAIN_ANCHOR_QUERY =
+  'AI artificial intelligence LLM cybersecurity hacking IT TLC telecom networking hardware chips datacenter cloud Linux quality cinema movies TV series sci-fi fantasy historical war auteur directors videogames gaming';
+
 const BASE_GOONERS_TERMS = [
-  'waifu',
-  'anime',
-  'manga',
-  'cybersecurity',
-  'sicurezza',
-  'hacker',
-  'malware',
   'AI',
   'LLM',
   'OpenAI',
   'Gemini',
-  'Ollama',
-  'finanza',
-  'crypto',
-  'bitcoin',
-  'figa',
-  'dating',
+  'Claude',
+  'cybersecurity',
+  'sicurezza',
+  'hacker',
+  'malware',
+  'CVE',
+  'fibra',
+  '5G',
+  'telecomunicazioni',
+  'datacenter',
+  'cloud',
+  'Linux',
+  'chip',
+  'GPU',
+  'cinema',
+  'film',
+  'regista',
+  'serie',
+  'fantascienza',
+  'fantasy',
+  'storico',
+  'guerra',
+  'Villeneuve',
+  'Nolan',
+  'Scorsese',
+  'HBO',
+  'A24',
+  'videogiochi',
+  'gaming',
+  'Steam',
+  'PlayStation',
+  'Nintendo',
 ];
+
+export function isOffTopicNews(item: Pick<NewsItem, 'title' | 'summary' | 'source'>): boolean {
+  const haystack = `${item.title} ${item.summary} ${item.source}`;
+  return OFF_TOPIC_PATTERNS.some((pattern) => pattern.test(haystack));
+}
 
 /**
  * Minimal RSS/Atom reader (no dependencies): fetches the configured feeds and returns ONLY items
@@ -158,32 +192,46 @@ export class NewsService {
     items: NewsItem[],
     profile: NewsRankingProfile,
   ): Promise<RankedNewsItem[]> {
-    if (items.length === 0) return [];
-    const topic = [...(profile.dynamicTerms ?? []), ...(profile.lore ?? []), profile.chatName ?? '']
+    const filtered = items.filter((item) => !isOffTopicNews(item));
+    if (filtered.length === 0) return [];
+    const chatTerms = [...(profile.dynamicTerms ?? []), ...(profile.lore ?? [])]
       .join(' ')
-      .trim();
-    if (!topic) return rankNews(items, profile);
-    const texts = [topic, ...items.map((i) => `${i.title} ${i.summary} ${i.source}`)];
+      .trim()
+      .slice(0, 600);
+    const topic = `${DOMAIN_ANCHOR_QUERY} ${chatTerms}`.trim();
+    const texts = [topic, ...filtered.map((i) => `${i.title} ${i.summary} ${i.source}`)];
     const vectors = await this.embedder.embed(texts);
     const topicVec = vectors[0] ?? [];
-    if (topicVec.length === 0) return rankNews(items, profile);
-    const newest = Math.max(0, ...items.map((i) => i.publishedAt ?? 0));
+    if (topicVec.length === 0) return rankNews(filtered, profile);
+    const newest = Math.max(0, ...filtered.map((i) => i.publishedAt ?? 0));
     const sixHours = 6 * 3600_000;
-    return items
+    return filtered
       .map((item, idx) => {
+        const haystack = `${item.title} ${item.summary} ${item.source}`.toLowerCase();
+        const lexicalTopics: string[] = [];
+        let lexicalBoost = 0;
+        for (const rule of TOPIC_RULES) {
+          const hits = rule.terms.filter((r) => r.test(haystack)).length;
+          if (hits > 0) {
+            lexicalTopics.push(rule.topic);
+            lexicalBoost += Math.min(0.6, rule.weight * 0.1 + hits * 0.08);
+          }
+        }
         const cosine = cosineSimilarity(topicVec, vectors[idx + 1] ?? []);
         const age = newest > 0 && item.publishedAt ? newest - item.publishedAt : 0;
         const recency = Math.max(0, 0.2 - age / sixHours / 10);
+        const semanticTag =
+          cosine >= this.semantic.minScore ? [`semantic:${cosine.toFixed(2)}`] : [];
         return {
           ...item,
-          score: cosine + recency,
-          matchedTopics: cosine >= this.semantic.minScore ? [`semantic:${cosine.toFixed(2)}`] : [],
+          score: cosine + lexicalBoost + recency,
+          matchedTopics: [...lexicalTopics, ...semanticTag],
           matchedTerms: [],
         };
       })
       .filter((item) => item.score > 0)
       .sort((a, b) => b.score - a.score || (b.publishedAt ?? 0) - (a.publishedAt ?? 0))
-      .slice(0, Math.max(this.semantic.topK, items.length));
+      .slice(0, Math.max(this.semantic.topK, filtered.length));
   }
 
   private async fetchFeed(url: string, limit: number): Promise<NewsItem[]> {
@@ -219,6 +267,7 @@ export function rankNews(items: NewsItem[], profile: NewsRankingProfile = {}): R
   const sixHours = 6 * 3600_000;
 
   return items
+    .filter((item) => !isOffTopicNews(item))
     .map((item) => {
       const haystack = `${item.title} ${item.summary} ${item.source}`.toLowerCase();
       const matchedTopics: string[] = [];
