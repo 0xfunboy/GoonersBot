@@ -225,6 +225,7 @@ export const turnEvaluationSchema = z.object({
         'companion_memory',
         'connected_service',
         'email',
+        'model_catalog',
         'code_work',
         'capability_forge',
       ]),

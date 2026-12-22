@@ -1091,6 +1091,7 @@ export class ReplyService {
       translation: this.llm.capabilities.chat,
       tts: this.tts.enabled,
       email: Boolean(this.email?.enabled),
+      modelCatalog: Boolean(this.systemInfo?.hasModelCatalog),
       capabilityForge: this.capabilities.enabled,
     };
     const readiness = (
@@ -1116,6 +1117,10 @@ export class ReplyService {
       companion_memory: readiness(Boolean(this.companionMemory), 'scoped memory unavailable'),
       connected_service: readiness(Boolean(this.companionWork), 'Telegram connection unavailable'),
       email: readiness(Boolean(capabilities.email), 'email client disabled'),
+      model_catalog: readiness(
+        Boolean(capabilities.modelCatalog),
+        'GemRouter model catalog unconfigured',
+      ),
       code_work: readiness(
         this.llm.capabilities.chat,
         'public source reviewer needs chat model; local patch worker separately requires admin private workspace',
@@ -2076,6 +2081,7 @@ export class ReplyService {
       cortexDecision?.intents.includes('recall_group'),
     );
     const wantsKnowledgeRag = wants('knowledge_rag', 'knowledge_rag');
+    const wantsModelCatalog = wants('model_catalog', 'model_catalog');
     const wantsGrounding =
       wants('web_search', 'web_search') || wants('image_lookup', 'image_lookup');
     const groundForce = wants('image_lookup', 'image_lookup')
@@ -2084,57 +2090,66 @@ export class ReplyService {
         ? 'web'
         : null;
     const animeIntent = parseAnimeIntent(callFor('anime_knowledge')?.args?.['intent']) ?? 'lookup';
-    const [retrieved, grounding, knowledgeItems, heatValue, animeAnswer] = await Promise.all([
-      wantsGroupRag
-        ? this.memoryRetriever.retrieve({
-            chatId: ctx.context.chatId,
-            telegramTopicId: ctx.context.threadId ?? null,
-            currentMessage: ctx.message.messageText,
-            currentHandle: ctx.person.userHandle,
-            scene,
-            activeHandles,
-            mentionedHandles: [...new Set([...mentioned, ...aliasResolvedHandles])],
-            repliedToHandle: ctx.context.repliedToUserHandle ?? null,
-            allowBroadUserRecall,
-            nsfwEnabled: generationNsfwEnabled,
-            recentMessages: history.slice(-3).map((m) => m.message.messageText ?? ''),
-          })
-        : Promise.resolve([]),
-      wantsGrounding
-        ? this.ground(
-            ctx,
-            visual,
-            groundForce,
-            callFor('web_search')?.query ?? evaluation.searchQuery,
-          )
-        : Promise.resolve(null),
-      wantsKnowledgeRag && this.knowledge.enabled
-        ? this.knowledge.retrieve(ctx.message.messageText, scene.currentTopic)
-        : Promise.resolve([]),
-      this.heat.enabled
-        ? this.heat.bump(
-            ctx.context.chatId,
-            ctx.person.userHandle,
-            this.heat.deltaFromScene(scene, ctx.message.messageText),
-          )
-        : Promise.resolve(0),
-      wants('anime_knowledge', 'anime_knowledge') && this.anime.enabled
-        ? this.anime.handle({
-            intent: animeIntent,
-            title:
-              callFor('anime_knowledge')?.args?.['title'] ??
-              callFor('anime_knowledge')?.query ??
-              ctx.message.messageText ??
-              '',
-            question: ctx.message.messageText ?? '',
-            chatId: ctx.context.chatId,
-            threadId: ctx.context.threadId,
-            userHandle: ctx.person.userHandle,
-          })
-        : Promise.resolve(null),
-      // Ambient recall is unconditional: unlike every other provider here it is not gated on a
-      // classified intent, because its whole purpose is knowing things nobody thought to ask for.
-    ]);
+    const [retrieved, grounding, knowledgeItems, heatValue, animeAnswer, modelCatalogResult] =
+      await Promise.all([
+        wantsGroupRag
+          ? this.memoryRetriever.retrieve({
+              chatId: ctx.context.chatId,
+              telegramTopicId: ctx.context.threadId ?? null,
+              currentMessage: ctx.message.messageText,
+              currentHandle: ctx.person.userHandle,
+              scene,
+              activeHandles,
+              mentionedHandles: [...new Set([...mentioned, ...aliasResolvedHandles])],
+              repliedToHandle: ctx.context.repliedToUserHandle ?? null,
+              allowBroadUserRecall,
+              nsfwEnabled: generationNsfwEnabled,
+              recentMessages: history.slice(-3).map((m) => m.message.messageText ?? ''),
+            })
+          : Promise.resolve([]),
+        wantsGrounding
+          ? this.ground(
+              ctx,
+              visual,
+              groundForce,
+              callFor('web_search')?.query ?? evaluation.searchQuery,
+            )
+          : Promise.resolve(null),
+        wantsKnowledgeRag && this.knowledge.enabled
+          ? this.knowledge.retrieve(ctx.message.messageText, scene.currentTopic)
+          : Promise.resolve([]),
+        this.heat.enabled
+          ? this.heat.bump(
+              ctx.context.chatId,
+              ctx.person.userHandle,
+              this.heat.deltaFromScene(scene, ctx.message.messageText),
+            )
+          : Promise.resolve(0),
+        wants('anime_knowledge', 'anime_knowledge') && this.anime.enabled
+          ? this.anime.handle({
+              intent: animeIntent,
+              title:
+                callFor('anime_knowledge')?.args?.['title'] ??
+                callFor('anime_knowledge')?.query ??
+                ctx.message.messageText ??
+                '',
+              question: ctx.message.messageText ?? '',
+              chatId: ctx.context.chatId,
+              threadId: ctx.context.threadId,
+              userHandle: ctx.person.userHandle,
+            })
+          : Promise.resolve(null),
+        wantsModelCatalog && this.systemInfo?.hasModelCatalog
+          ? this.systemInfo
+              .fetchModelCatalogContext({
+                capability: callFor('model_catalog')?.args?.['capability'],
+                filter: callFor('model_catalog')?.args?.['filter'],
+              })
+              .catch(() => null)
+          : Promise.resolve(null),
+        // Ambient recall is unconditional: unlike every other provider here it is not gated on a
+        // classified intent, because its whole purpose is knowing things nobody thought to ask for.
+      ]);
     const rawEpisodeArg =
       callFor('anime_archive')?.args?.['episode'] ??
       callFor('anime_knowledge')?.args?.['episode'] ??
@@ -2252,6 +2267,20 @@ export class ReplyService {
             }),
           ]
         : []),
+      ...(wantsModelCatalog
+        ? [
+            providerObservation({
+              operationId: 'context:model_catalog',
+              capabilityId: 'model_catalog',
+              status: modelCatalogResult ? 'succeeded' : 'failed',
+              output: {
+                summary:
+                  modelCatalogResult?.summary ??
+                  'Live GemRouter model catalog unavailable right now.',
+              },
+            }),
+          ]
+        : []),
     ];
     const conversationContract = createConversationContract({
       language: ctx.language,
@@ -2265,6 +2294,12 @@ export class ReplyService {
     const providerContextBlock = [
       conversationContractPrompt(conversationContract, { newWorkStarted: false }),
       ...(controlReply ? [`Verified control result from this turn: ${controlReply}`] : []),
+      ...(wantsModelCatalog
+        ? [
+            modelCatalogResult?.block ??
+              'LIVE GEMROUTER MODEL CATALOG: unavailable right now; do not invent current model availability or remaining quotas. Suggest retrying or using /models for local fallback.',
+          ]
+        : []),
       providerBundle.webContext,
       providerBundle.newsContext,
       providerBundle.claimCheck,
@@ -2330,7 +2365,8 @@ export class ReplyService {
       documentContext ||
       ctx.socialQuestionResolution ||
       providerBundle.claimCheck ||
-      ctx.context.repliedToText,
+      ctx.context.repliedToText ||
+      wantsModelCatalog,
     );
     const directCheck =
       directCortexReply && !hasExternalContextToSynthesize

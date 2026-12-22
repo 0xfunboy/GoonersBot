@@ -42,6 +42,7 @@ export interface CortexCapabilities {
   workflows?: boolean;
   tts: boolean;
   email?: boolean;
+  modelCatalog?: boolean;
   capabilityForge?: boolean;
 }
 
@@ -221,6 +222,7 @@ export function availableToolsFor(capabilities: CortexCapabilities): CortexTool[
   if (capabilities.workflows) tools.push('workflow');
   if (capabilities.tts) tools.push('tts');
   if (capabilities.email) tools.push('email');
+  if (capabilities.modelCatalog) tools.push('model_catalog');
   if (capabilities.capabilityForge) tools.push('capability_forge');
   return tools;
 }

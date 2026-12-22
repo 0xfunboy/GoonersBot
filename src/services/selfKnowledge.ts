@@ -90,6 +90,7 @@ export class SelfKnowledgeService {
           ]
         : []),
       `- Configured model roles right now: reply=${this.config.brain.replyModel ?? this.config.llm.model ?? 'none'}; Cortex=${this.config.brain.cortex.model ?? this.config.llm.model ?? 'none'}; scene=${this.config.brain.sceneModel ?? this.config.llm.model ?? 'none'}; evaluator=${this.config.brain.evaluatorModel ?? this.config.llm.model ?? 'none'}; planner=${this.config.brain.plannerModel ?? this.config.llm.model ?? 'none'}; NSFW=${this.config.llm.nsfwModel ?? 'none'}. A group plan/router/provider may still report a different returned model for one concrete call.`,
+      '- Live GemRouter model availability, per-function permissions, and remaining quotas come from the model_catalog tool (or /models); never invent current availability or quotas without live evidence in the turn.',
       '- Normal conversation input comes from the current Telegram update plus recent conversation state stored by Gooneuro. RECENT CHAT is chat history, not an operating-system log.',
       '- You do NOT have arbitrary journalctl/system-log access, Telegram-client notification history, read receipts, or arbitrary filesystem/source-code access in an ordinary chat reply. Never claim you inspected those unless an explicit supplied tool result says so.',
       '- Live host telemetry (privacy-filtered CPU per-core load, RAM, GPU, temperatures, fans, disk) may be provided quietly in context; express it naturally in first person when relevant without dumping raw diagnostic reports unless asked.',

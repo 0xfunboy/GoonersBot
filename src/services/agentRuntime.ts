@@ -30,6 +30,7 @@ import type { AnimeArchiveSource } from '../anime/archive/types.js';
 import type { ImageFinder } from '../media/imageFinder.js';
 import type { GroupQuotaService } from './groupQuota.js';
 import type { EmailService } from './email.js';
+import type { SystemInfoService } from './systemInfo.js';
 import type { ImagePromptService, PreparedImagePrompt } from './imagePrompt.js';
 import type { PreparedVideoPrompt, VideoPromptService } from './videoPrompt.js';
 import type { CapabilityForge } from '../capabilities/forge.js';
@@ -235,6 +236,7 @@ export interface AgentRuntimeDependencies {
   integrations?: () => IntegrationService | undefined;
   localDevelopment?: LocalDevelopmentService;
   email?: EmailService;
+  systemInfo?: SystemInfoService;
 }
 
 /**
@@ -597,6 +599,8 @@ export class AgentRuntime {
     if (this.deps.companionMemory) add('companion_memory');
     if (this.deps.integrations?.()) add('connected_service');
     if (this.deps.email?.enabled) add('email', { maxCalls: 2, timeoutMs: 30_000 });
+    if (this.deps.systemInfo?.hasModelCatalog)
+      add('model_catalog', { maxCalls: 1, timeoutMs: 10_000 });
     if (
       this.deps.llm.capabilities.chat ||
       (this.deps.localDevelopment?.enabled && !input.context.isGroup)
@@ -748,6 +752,20 @@ export class AgentRuntime {
             )
             .join('\n');
         return textOutput(bodyText, `${recent.length} email recenti nella casella.`);
+      },
+      model_catalog: async (toolCtx) => {
+        const sysInfo = this.deps.systemInfo;
+        if (!sysInfo?.hasModelCatalog) {
+          return failedOutput('GemRouter model catalog is not configured.');
+        }
+        const result = await sysInfo.fetchModelCatalogContext({
+          capability: stringArg(toolCtx, 'capability'),
+          filter: stringArg(toolCtx, 'filter'),
+        });
+        if (!result) {
+          return failedOutput('Catalogo live GemRouter non disponibile al momento.');
+        }
+        return textOutput(result.block, result.summary);
       },
       code_work: async (ctx) => {
         if (stringArg(ctx, 'intent') !== 'review')

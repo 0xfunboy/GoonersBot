@@ -16,6 +16,7 @@ export const BUILTIN_CAPABILITY_IDS = [
   'companion_memory',
   'connected_service',
   'email',
+  'model_catalog',
   'code_work',
   'media_prompt',
   'image_gen',
@@ -31,6 +32,7 @@ export const CORTEX_CAPABILITY_IDS = [
   'companion_memory',
   'connected_service',
   'email',
+  'model_catalog',
   'code_work',
   'data_analysis',
   'workflow',
@@ -280,6 +282,30 @@ const seeds: Record<BuiltinCapabilityId, ManifestSeed> = {
     defaultMaxCalls: 2,
     outputKinds: ['text'],
     legacyProviderId: 'email',
+  },
+  model_catalog: {
+    groundsClaims: true,
+    description:
+      'Read live GemRouter model catalog (/models?view=full): authorized/available/usable status, per-function permissions (chat, vision, tts, embedding, image, video, live, decision), and remaining quotas. Never exposes endpoints or keys.',
+    examples: [
+      'quali modelli hai disponibili?',
+      'che modelli vision puoi usare ora e quanta quota hanno?',
+      'quanta quota rimane su gemini?',
+    ],
+    operations: [
+      operation('list', 'Fetch live GemRouter models, permissions, and remaining quotas.', 'read', [
+        'quali modelli sono disponibili ora?',
+      ]),
+    ],
+    adapterRisk: 'read',
+    cortexVisible: true,
+    terminal: false,
+    requirements: ['configured GemRouter endpoint and API key'],
+    resourceClass: 'network',
+    defaultTimeoutMs: 10_000,
+    defaultMaxCalls: 1,
+    outputKinds: ['text'],
+    legacyProviderId: 'model_catalog',
   },
   code_work: {
     description:

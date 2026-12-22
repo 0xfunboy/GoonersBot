@@ -400,10 +400,14 @@ export const translations: TranslationMap = {
     spanish: 'Diagnostica la memoria social del grupo (admin)',
   },
   models_description: {
-    italian: 'Mostra i nomi dei modelli configurati, senza endpoint o segreti',
-    english: 'Show configured model names without endpoints or secrets',
-    russian: 'Показать названия настроенных моделей без адресов и секретов',
-    spanish: 'Muestra los modelos configurados sin endpoints ni secretos',
+    italian:
+      'Mostra catalogo live, permessi e quote residue di GemRouter più i ruoli configurati, senza endpoint o segreti',
+    english:
+      'Show live GemRouter catalog, permissions, and remaining quotas plus configured roles, without endpoints or secrets',
+    russian:
+      'Показать живой каталог GemRouter, права и остаток квот плюс настроенные роли без адресов и секретов',
+    spanish:
+      'Muestra catálogo en vivo, permisos y cuotas restantes de GemRouter más roles configurados sin endpoints ni secretos',
   },
   quota_description: {
     italian: 'Mostra quote e consumi interni correnti senza usare un turno LLM',

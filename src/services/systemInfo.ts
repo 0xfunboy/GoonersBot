@@ -6,6 +6,12 @@ import { promisify } from 'node:util';
 import type { AppConfig } from '../config/index.js';
 import type { QuotaPlanId } from '../quota/plans.js';
 import type { GroupQuotaReport, GroupQuotaService } from './groupQuota.js';
+import {
+  formatGemRouterCatalogForCortex,
+  formatGemRouterCatalogForTelegram,
+  type GemRouterCatalogClient,
+  type GemRouterCatalogFormatOptions,
+} from './gemRouterCatalog.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -536,7 +542,26 @@ export class SystemInfoService {
     private readonly config: AppConfig,
     private readonly quota: QuotaReporter,
     private readonly reader: SystemInfoReader = new NodeSystemInfoReader(),
+    private readonly modelCatalog?: GemRouterCatalogClient,
   ) {}
+
+  get hasModelCatalog(): boolean {
+    return Boolean(this.modelCatalog?.enabled);
+  }
+
+  async fetchModelCatalogContext(
+    options?: GemRouterCatalogFormatOptions,
+  ): Promise<{ block: string; summary: string } | null> {
+    if (!this.modelCatalog?.enabled) return null;
+    try {
+      const catalog = await this.modelCatalog.fetchCatalog();
+      const block = formatGemRouterCatalogForCortex(catalog, options);
+      const summary = `GemRouter: ${catalog.summary.allowed}/${catalog.summary.total} autorizzati (${catalog.summary.usable} utilizzabili ora).`;
+      return { block, summary };
+    } catch {
+      return null;
+    }
+  }
 
   /**
    * Compact, privacy-safe live proprioception injected quietly into Cortex & Generator.
@@ -610,12 +635,21 @@ export class SystemInfoService {
     const storagePromise = scopes.includes('storage')
       ? this.reader.readStorage().catch(() => emptyStorage())
       : Promise.resolve(undefined);
+    const modelsOnly = scopes.length === 1 && scopes[0] === 'models';
+    const liveCatalogPromise =
+      scopes.includes('models') && this.modelCatalog?.enabled
+        ? this.modelCatalog
+            .fetchCatalog({ forceRefresh: modelsOnly })
+            .then((catalog) => ({ ok: true as const, catalog }))
+            .catch(() => ({ ok: false as const }))
+        : Promise.resolve(undefined);
 
-    const [quotaReport, hardware, sensors, storage] = await Promise.all([
+    const [quotaReport, hardware, sensors, storage, liveCatalog] = await Promise.all([
       quotaReportPromise,
       hardwarePromise,
       sensorsPromise,
       storagePromise,
+      liveCatalogPromise,
     ]);
     const sections: string[][] = [];
     for (const scope of scopes) {
@@ -629,9 +663,19 @@ export class SystemInfoService {
         case 'storage':
           sections.push(renderStorage(storage ?? emptyStorage()));
           break;
-        case 'models':
-          sections.push(renderModels(this.config, quotaReport, input.operatorSession === true));
+        case 'models': {
+          if (liveCatalog?.ok) {
+            sections.push(formatGemRouterCatalogForTelegram(liveCatalog.catalog).split('\n'));
+          }
+          const configured = renderModels(this.config, quotaReport, input.operatorSession === true);
+          if (liveCatalog && !liveCatalog.ok) {
+            configured.push(
+              '• Catalogo live GemRouter non disponibile al momento: quote esterne non aggiornate.',
+            );
+          }
+          sections.push(configured);
           break;
+        }
         case 'quota':
           sections.push(renderQuota(quotaReport, input.operatorSession === true));
           break;
@@ -648,6 +692,11 @@ export class SystemInfoService {
           ]);
           break;
       }
+    }
+    if (modelsOnly && liveCatalog?.ok) {
+      return sections
+        .flatMap((section, index) => (index === 0 ? section : ['', ...section]))
+        .join('\n');
     }
     return fitReport(sections);
   }

@@ -58,6 +58,7 @@ import { TermsService } from './terms.js';
 import { UsageService } from './usage.js';
 import { GroupQuotaService } from './groupQuota.js';
 import { SystemInfoService } from './systemInfo.js';
+import { GemRouterCatalogClient } from './gemRouterCatalog.js';
 import { SelfKnowledgeService } from './selfKnowledge.js';
 import { QUOTA_PLANS, type QuotaPlan, type QuotaPlanId } from '../quota/plans.js';
 import { ConversationThreadTracker } from './threadTracker.js';
@@ -102,6 +103,7 @@ export * from './reply.js';
 export * from './modelRouter.js';
 export * from './groupQuota.js';
 export * from './systemInfo.js';
+export * from './gemRouterCatalog.js';
 export * from './selfKnowledge.js';
 export * from './email.js';
 export * from '../anime/index.js';
@@ -122,6 +124,7 @@ export class Services {
   readonly modes: ModeService;
   readonly usage: UsageService;
   readonly quota: GroupQuotaService;
+  readonly modelCatalog: GemRouterCatalogClient;
   readonly systemInfo: SystemInfoService;
   readonly selfKnowledge: SelfKnowledgeService;
   readonly threadTracker: ConversationThreadTracker;
@@ -245,7 +248,11 @@ export class Services {
       archiveRegistry,
       () => this.animeArchiveWorker.kick(),
     );
-    this.systemInfo = new SystemInfoService(config, this.quota);
+    this.modelCatalog = new GemRouterCatalogClient({
+      baseUrl: config.llm.baseUrl,
+      apiKey: config.llm.apiKey,
+    });
+    this.systemInfo = new SystemInfoService(config, this.quota, undefined, this.modelCatalog);
     this.email = new EmailService(config.email, storage.emails, storage.users);
     this.linkMedia = new LinkMediaService(config.linkMedia, storage, this.media, this.quota);
     this.permissions = new PermissionService(
@@ -529,6 +536,7 @@ export class Services {
       integrations: () => this.integrations,
       localDevelopment: this.localDevelopment,
       email: this.email,
+      systemInfo: this.systemInfo,
       ...(this.workflows ? { workflows: this.workflows } : {}),
     });
     this.companionWork = new CompanionWorkService({
@@ -726,6 +734,7 @@ export class Services {
       companion_memory: { state: 'ready' },
       connected_service: ready(Boolean(this.integrations), 'Telegram connection not attached'),
       email: ready(this.email.enabled, 'email client disabled or unconfigured'),
+      model_catalog: ready(this.systemInfo.hasModelCatalog, 'GemRouter catalog not configured'),
       code_work: ready(
         this.llm.capabilities.chat,
         'public repository reviewer unavailable; local execution requires configured workspace',

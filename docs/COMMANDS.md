@@ -304,7 +304,7 @@ Mostra l’identità Telegram deterministica in YAML: ID numerico raw, username 
 
 #### `/models`
 
-Mostra gli identificatori dei modelli configurati per i vari ruoli, senza endpoint, API key o altri segreti.
+Mostra il catalogo live di GemRouter con disponibilità, permessi e quote residue più i ruoli locali configurati (con fallback locale se il gateway non risponde), senza endpoint, API key o altri segreti.
 
 - **Accesso:** utente/chat approvata
 - **Alias registrati:** `/modelli`
@@ -733,7 +733,7 @@ Show deterministic Telegram identity as YAML: raw numeric ID, username, and name
 
 #### `/models`
 
-Show model identifiers configured for the different roles, without endpoints, API keys, or other secrets.
+Show the live GemRouter catalog with availability, permissions, and remaining quotas plus locally configured roles (falling back to local config if unavailable), without endpoints, API keys, or other secrets.
 
 - **Access:** approved user/chat
 - **Registered aliases:** `/modelli`
@@ -1162,7 +1162,7 @@ Muestra la identidad Telegram determinista en YAML: ID numérico raw, username y
 
 #### `/models`
 
-Muestra los identificadores de modelos configurados para los distintos roles, sin endpoints, API keys ni otros secretos.
+Muestra el catálogo en vivo de GemRouter con disponibilidad, permisos y cuotas restantes más los roles configurados localmente (con respaldo local si no responde), sin endpoints, API keys ni otros secretos.
 
 - **Acceso:** usuario/chat aprobado
 - **Alias registrados:** `/modelli`

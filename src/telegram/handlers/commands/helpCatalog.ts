@@ -525,9 +525,9 @@ export const COMMAND_HELP: Readonly<Record<string, CommandHelpDefinition>> = {
     category: 'diagnostics',
     usage: l('/models', '/models', '/models'),
     description: l(
-      'Mostra gli identificatori dei modelli configurati per i vari ruoli, senza endpoint, API key o altri segreti.',
-      'Show model identifiers configured for the different roles, without endpoints, API keys, or other secrets.',
-      'Muestra los identificadores de modelos configurados para los distintos roles, sin endpoints, API keys ni otros secretos.',
+      'Mostra il catalogo live di GemRouter con disponibilità, permessi e quote residue più i ruoli locali configurati (con fallback locale se il gateway non risponde), senza endpoint, API key o altri segreti.',
+      'Show the live GemRouter catalog with availability, permissions, and remaining quotas plus locally configured roles (falling back to local config if unavailable), without endpoints, API keys, or other secrets.',
+      'Muestra el catálogo en vivo de GemRouter con disponibilidad, permisos y cuotas restantes más los roles configurados localmente (con respaldo local si no responde), sin endpoints, API keys ni otros secretos.',
     ),
   },
   quota: {
