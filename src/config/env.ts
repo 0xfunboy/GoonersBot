@@ -375,7 +375,7 @@ const envSchema = z.object({
   ANIME_ARCHIVE_ENABLED: boolFromString(true),
   /** Whole-series jobs are separately switchable and still require an admin at confirmation. */
   ANIME_ARCHIVE_BULK_ENABLED: boolFromString(true),
-  ANIME_ARCHIVE_MAX_DURATION_SECONDS: intFromString(7_200),
+  ANIME_ARCHIVE_MAX_DURATION_SECONDS: intFromString(10_800),
   ANIME_ARCHIVE_MAX_DOWNLOAD_MB: intFromString(2_048),
   /** Per-file Telegram ceiling for archive uploads. Keep 45 on cloud Bot API; local Bot API can use up to 2000 MB. */
   ANIME_ARCHIVE_MAX_UPLOAD_MB: intFromString(45),

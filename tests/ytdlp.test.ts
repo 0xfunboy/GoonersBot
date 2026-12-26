@@ -81,7 +81,24 @@ describe('yt-dlp argument hardening', () => {
     expect(args.filter((arg) => arg === '--print-to-file')).toHaveLength(2);
     expect(args).toContain('/tmp/ytdlp-test/.ytdlp-final-paths.txt');
     expect(optionValue(args, '--match-filter')).toBe('!is_live & duration<=?180');
+    expect(args).not.toContain('--concurrent-fragments');
     expect(args.at(-1)).toBe('https://www.youtube.com/shorts/example');
+  });
+
+  it('adds bounded --concurrent-fragments when requested for HLS streams', async () => {
+    const args8 = await buildYtdlpDownloadArgs(
+      'https://vixcloud.cc/playlist/123',
+      '/tmp/ytdlp-test',
+      { ...config(), concurrentFragments: 8 },
+    );
+    expect(optionValue(args8, '--concurrent-fragments')).toBe('8');
+
+    const argsClamped = await buildYtdlpDownloadArgs(
+      'https://vixcloud.cc/playlist/123',
+      '/tmp/ytdlp-test',
+      { ...config(), concurrentFragments: 64 },
+    );
+    expect(optionValue(argsClamped, '--concurrent-fragments')).toBe('16');
   });
 
   it('bounds playlist/carousel downloads and uses deterministic numbered output', async () => {

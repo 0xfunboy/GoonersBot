@@ -866,6 +866,7 @@ export class AnimeArchiveWorker {
             maxDownloadBytes: this.cfg.maxDownloadBytes,
             maxDurationSeconds: this.cfg.maxDurationSeconds,
             timeoutMs: this.cfg.timeoutMs,
+            concurrentFragments: 8,
             signal,
             userAgent: this.mediaCfg.userAgent,
             ...(this.mediaCfg.ytdlpJsRuntime ? { jsRuntime: this.mediaCfg.ytdlpJsRuntime } : {}),

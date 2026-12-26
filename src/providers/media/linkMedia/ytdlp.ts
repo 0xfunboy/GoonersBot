@@ -27,6 +27,8 @@ export interface YtdlpDownloadConfig {
   jsRuntime?: string | undefined;
   /** Optional curl_cffi browser target. Do not set globally unless a site requires it. */
   impersonate?: string | undefined;
+  /** Optional parallel HLS/DASH fragment count for long streams (clamped to 2..16). */
+  concurrentFragments?: number | undefined;
   /** either a raw Cookie header string for the host, or a path to a Netscape cookies.txt file */
   cookies?: string | undefined;
   /** Optional backup cookie jars/headers tried in order before falling back to anonymous mode. */
@@ -324,6 +326,14 @@ function appendNetworkArgs(args: string[], cfg: YtdlpDownloadConfig): void {
   // forcing it for every request can make otherwise-working extractors less reliable.
   const impersonate = cleanOption(cfg.impersonate);
   if (impersonate) args.push('--impersonate', impersonate);
+  if (
+    typeof cfg.concurrentFragments === 'number' &&
+    Number.isFinite(cfg.concurrentFragments) &&
+    cfg.concurrentFragments > 1
+  ) {
+    const clamped = Math.min(16, Math.max(2, Math.trunc(cfg.concurrentFragments)));
+    args.push('--concurrent-fragments', String(clamped));
+  }
 }
 
 function safePublicReferer(value: string | undefined): string | undefined {
