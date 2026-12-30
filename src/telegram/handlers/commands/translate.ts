@@ -91,6 +91,7 @@ export const translateCommand: CommandSpec = {
       const stored = await services.storage.messages.findByMessageId(
         context.chatId,
         context.repliedToMessageId,
+        context.threadId ?? null,
       );
       source = stored?.message.messageText?.trim() ?? undefined;
     }

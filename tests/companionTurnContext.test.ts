@@ -73,6 +73,7 @@ function context() {
         kind: 'companion_task',
         state: 'running',
         label: 'Report di sicurezza',
+        messageIds: [77],
         revision: 3,
         updatedAt: '2026-09-19T06:59:00.000Z',
       },

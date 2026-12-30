@@ -20,7 +20,9 @@ const jsonResponse = (body: unknown): Response =>
 
 describe('safeRemoteFetch POST support', () => {
   it('sends the body with the requested method', async () => {
-    const fetchMock = vi.fn(async () => jsonResponse({ ok: true }));
+    const fetchMock = vi.fn(async (_url: unknown, _init?: RequestInit) =>
+      jsonResponse({ ok: true }),
+    );
     vi.stubGlobal('fetch', fetchMock);
 
     await fetchSafeRemoteBuffer('https://graphql.anilist.co', {
@@ -36,7 +38,9 @@ describe('safeRemoteFetch POST support', () => {
   });
 
   it('never attaches a body to a GET', async () => {
-    const fetchMock = vi.fn(async () => jsonResponse({ ok: true }));
+    const fetchMock = vi.fn(async (_url: unknown, _init?: RequestInit) =>
+      jsonResponse({ ok: true }),
+    );
     vi.stubGlobal('fetch', fetchMock);
 
     await fetchSafeRemoteBuffer('https://api.jikan.moe/v4/anime/1', {

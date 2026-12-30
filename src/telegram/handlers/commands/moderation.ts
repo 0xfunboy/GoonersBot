@@ -1,6 +1,6 @@
 import type { CommandSpec } from '../types.js';
 import { Priority } from '../types.js';
-import { normalizeHandle } from '../../../utils/handles.js';
+import { actorKey, normalizeHandle } from '../../../utils/handles.js';
 
 /**
  * /ban @handle [seconds] - ban a Gooner. Reply-aware: replying to a message bans its author.
@@ -35,7 +35,11 @@ export const banCommand: CommandSpec = {
 
     if (!targetHandle) return { text: 'invalid_ban_args' };
 
-    const duration = await services.bans.ban(targetHandle, seconds, person.userHandle);
+    const id =
+      context.repliedToTelegramId ??
+      (await services.storage.users.findByHandle(targetHandle))?.telegramId;
+    if (!id) return { text: 'invalid_ban_args' };
+    const duration = await services.bans.ban(actorKey(id), seconds, actorKey(person.telegramId));
     const suffix = duration > 0 ? ` for ${duration}s` : ' permanently';
     return { text: 'user_banned', vars: { user_handle: targetHandle, ban_suffix: suffix } };
   },
@@ -57,7 +61,14 @@ export const unbanCommand: CommandSpec = {
     }
     const target = context.repliedToUserHandle ?? (args[0] ? validHandle(args[0]) : undefined);
     if (!target) return { text: 'invalid_unban_args' };
-    await services.bans.unban(target);
+    const id =
+      context.repliedToTelegramId ??
+      (await services.storage.users.findByHandle(target))?.telegramId;
+    if (!id) return { text: 'invalid_unban_args' };
+    await services.bans.unban(actorKey(id));
+    for (const alias of await services.storage.users.listAliasesByTelegramId(id)) {
+      await services.bans.unban(alias);
+    }
     return { text: 'user_unbanned', vars: { user_handle: target } };
   },
 };

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { mediaSizeNotice } from '../src/telegram/handlers/mediaRouting.js';
 import { Localizer } from '../src/config/index.js';
 import {
   formatMediaDuration,
@@ -119,4 +120,12 @@ describe('deterministic link-media conversation routing', () => {
       }),
     ).toBe(false);
   });
+});
+
+it('reports the configured media upload limit instead of a fixed size', () => {
+  const text = mediaSizeNotice({
+    config: { linkMedia: { maxUploadBytes: 48 * 1024 * 1024 } },
+  } as never);
+  expect(text).toContain('48 MiB');
+  expect(text).not.toContain('100MB');
 });

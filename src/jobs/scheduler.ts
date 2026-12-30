@@ -107,7 +107,7 @@ export class Scheduler {
       const tick = this.animeArchiveTick;
       this.every(30_000, 5_000, () => this.safe('anime-archive', () => tick()));
     }
-    if (this.config.email?.canReceive && this.emailPollTick) {
+    if (this.config.email?.enabled && this.emailPollTick) {
       const tick = this.emailPollTick;
       this.every(this.config.email.pollIntervalSeconds * 1000, 30_000, () =>
         this.safe('email-poll', () => tick()),

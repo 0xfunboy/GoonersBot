@@ -165,3 +165,31 @@ describe('durable Telegram update processor', () => {
     await processor.stop();
   });
 });
+
+it('reconciles an inherited lease that expires after boot without re-executing the handler', async () => {
+  vi.useFakeTimers();
+  try {
+    const store = new MemoryInbox();
+    const reconcile = vi
+      .spyOn(store, 'quarantineExpired')
+      .mockResolvedValueOnce(0)
+      .mockResolvedValueOnce(1);
+    const handleUpdate = vi.fn(async () => {});
+    const processor = new DurableUpdateProcessor({
+      botId: 'bot-a',
+      store,
+      executor: new ConversationExecutor(1, 2),
+      leaseMs: 300,
+      handleUpdate,
+    });
+    await processor.start();
+    await vi.advanceTimersByTimeAsync(120);
+    expect(reconcile).toHaveBeenCalledTimes(2);
+    await processor.stop();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(reconcile).toHaveBeenCalledTimes(2);
+    expect(handleUpdate).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});

@@ -67,6 +67,59 @@ export const translations: TranslationMap = {
     russian: 'Расскажи GoonersBot, кто ты',
     spanish: 'Dile a GoonersBot quién eres',
   },
+  sessione_description: {
+    italian: 'Gestisci la tua sessione senza storico in questo topic',
+    english: 'Manage your history-free session in this topic',
+    spanish: 'Gestiona tu sesión sin historial en este tema',
+    russian: 'Управление сеансом без истории в этой теме',
+  },
+  session_usage: {
+    italian: '/sessione privata · /sessione normale · /sessione stato',
+    english: '/session private · /session normal · /session status',
+    spanish: '/session private · /session normal · /session status',
+    russian: '/session private · /session normal · /session status',
+  },
+  session_private: {
+    italian:
+      'Storico disattivato per te in questo topic. Rispondo solo al testo diretto, senza consultare o salvare conversazioni, profili e ricordi. Il modello riceve il testo corrente. Restano la preferenza, le ricevute tecniche e i conteggi di utilizzo. Telegram mantiene i messaggi nella chat. Per tornare alla modalità normale usa /sessione normale.',
+    english:
+      'History is off for you in this topic. I answer direct text only, without reading or saving conversations, profiles or memories. The model receives your current text. Settings, delivery receipts and usage counts remain. Telegram keeps messages in the chat. Use /session normal to resume.',
+    spanish:
+      'Historial desactivado solo para ti en este tema. Respondo al texto directo sin consultar ni guardar conversaciones, perfiles o recuerdos. El modelo recibe el texto actual. Quedan ajustes, recibos técnicos y consumo. Telegram mantiene los mensajes. Usa /session normal para volver.',
+    russian:
+      'История отключена для вас в этой теме. Модель получает только текущий текст. Диалоги, профили и память не используются и не сохраняются. Остаются настройки, технические квитанции и счётчики. Сообщения остаются в Telegram. Для возврата используйте /session normal.',
+  },
+  session_normal: {
+    italian:
+      'Modalità normale in questo topic. Le impostazioni della chat valgono per i prossimi messaggi. Per disattivare lo storico usa /sessione privata.',
+    english:
+      'Normal mode in this topic. Chat settings apply to future messages. Use /session private to turn history off.',
+    spanish:
+      'Modo normal en este tema. Los próximos mensajes seguirán la configuración del chat. Usa /session private para desactivar el historial.',
+    russian: 'Обычный режим в этой теме. Для отключения истории используйте /session private.',
+  },
+  session_blocked: {
+    italian:
+      'In questa sessione senza storico rispondo solo al testo diretto. Per riattivare gli strumenti usa /sessione normale.',
+    english:
+      'This history-free session accepts direct text only. Use /session normal to enable tools.',
+    spanish:
+      'Esta sesión sin historial admite solo texto directo. Usa /session normal para activar herramientas.',
+    russian:
+      'В сеансе без истории доступен только прямой текст. Для включения инструментов используйте /session normal.',
+  },
+  session_unavailable: {
+    italian: 'La preferenza non è cambiata. Verifica prima il consenso con /tos.',
+    english: 'The setting was unchanged. Check your consent with /tos.',
+    spanish: 'El ajuste no cambió. Confirma tu consentimiento con /tos.',
+    russian: 'Настройка не изменилась. Проверьте согласие с помощью /tos.',
+  },
+  facts_usage: {
+    italian: '/facts [@utente] [pagina]',
+    english: '/facts [@user] [page]',
+    spanish: '/facts [@usuario] [página]',
+    russian: '/facts [@пользователь] [страница]',
+  },
   facts_description: {
     italian: 'Mostra la tua memoria personale salvata',
     english: 'Show your stored personal memory',
@@ -198,6 +251,24 @@ export const translations: TranslationMap = {
     english: 'No news right now, the sources are being little shits. Try again.',
     russian: 'Сейчас новостей нет, источники капризничают. Попробуй снова.',
     spanish: 'No hay noticias ahora, las fuentes están dando guerra. Inténtalo de nuevo.',
+  },
+  pannello_description: {
+    italian: 'Funzioni e quote della chat',
+    english: 'Chat features and limits',
+    russian: 'Функции и лимиты чата',
+    spanish: 'Funciones y límites del chat',
+  },
+  posta_description: {
+    italian: 'Conferma o annulla una bozza privata',
+    english: 'Confirm or discard a private draft',
+    russian: 'Подтверждение черновика',
+    spanish: 'Confirma o cancela un borrador privado',
+  },
+  agenda_description: {
+    italian: 'Promemoria personali e calendario',
+    english: 'Personal reminders and calendar',
+    russian: 'Личные напоминания и календарь',
+    spanish: 'Calendario y recordatorios personales',
   },
   news_description: {
     italian: 'Pubblica subito una news corrente con fonte',
@@ -541,6 +612,185 @@ export const translations: TranslationMap = {
     russian: 'JSON-дамп последнего хода (админ)',
     spanish: 'Volcado JSON del último turno (admin)',
   },
+  voice_too_long: {
+    italian: 'Il testo supera {limit} caratteri. Dividilo in messaggi più brevi.',
+    english: 'The text exceeds {limit} characters. Split it into shorter messages.',
+    russian: 'Текст длиннее {limit} символов. Раздели его на части.',
+    spanish: 'El texto supera {limit} caracteres. Divídelo en mensajes más cortos.',
+  },
+  progetto_description: {
+    italian: 'Organizza riferimenti a messaggi, file e risultati in questo topic',
+    english: 'Organize references to messages, files and results in this topic',
+    spanish: 'Organiza referencias a mensajes, archivos y resultados en este tema',
+    russian: 'Сохраняйте ссылки на сообщения, файлы и результаты в этой теме',
+  },
+  lavori_description: {
+    italian: 'Controlla i tuoi lavori in background in questa conversazione',
+    english: 'Manage your background tasks in this conversation',
+    russian: 'Управление вашими фоновыми задачами в этом чате',
+    spanish: 'Gestiona tus tareas en segundo plano en esta conversación',
+  },
+  trascrivi_description: {
+    italian: 'Trascrivi un vocale, audio o video in risposta. Alias /stt',
+    english: 'Reply to a voice note, audio or video to transcribe it. Alias /stt',
+    russian: 'Ответь на аудио или видео для расшифровки. Команда /stt',
+    spanish: 'Responde a un audio o vídeo para transcribirlo. Alias /stt',
+  },
+  stt_missing: {
+    italian: 'Rispondi con /trascrivi a un vocale, audio o video.',
+    english: 'Reply to a voice note, audio or video with /transcribe.',
+    russian: 'Ответь на аудио или видео командой /stt.',
+    spanish: 'Responde a un audio o vídeo con /stt.',
+  },
+  stt_usage: {
+    italian:
+      'Usa /trascrivi in risposta a un audio. Puoi indicare it, en, es o auto e aggiungere txt, srt, vtt o un istante come 02:15.',
+    english:
+      'Reply with /transcribe. Optionally specify it, en, es or auto and add txt, srt, vtt or a timestamp such as 02:15.',
+    russian:
+      'Ответь командой /stt и добавь язык (it, en, es, auto), txt, srt, vtt или время, например 02:15.',
+    spanish:
+      'Responde con /stt. Indica it, en, es o auto y añade txt, srt, vtt o un instante como 02:15.',
+  },
+  stt_no_speech: {
+    italian: 'Non rilevo parlato.',
+    english: 'I could not detect speech.',
+    russian: 'Речь не обнаружена.',
+    spanish: 'No detecto voz.',
+  },
+  stt_remote_forbidden: {
+    italian: 'La trascrizione remota è disponibile solo in privato sui tuoi vocali originali.',
+    english:
+      'Remote transcription is available in private chat only for your own original voice notes.',
+    russian:
+      'Удалённое распознавание доступно только для своих исходных голосовых сообщений в личном чате.',
+    spanish:
+      'La transcripción remota solo funciona en privado con tus propios mensajes de voz originales.',
+  },
+  stt_too_large: {
+    italian: 'Il file supera il limite di analisi di 20 MiB. Invia un estratto più breve.',
+    english: 'This file exceeds the 20 MiB analysis limit. Send a shorter clip.',
+    russian: 'Файл превышает лимит в 20 МиБ. Отправь короткий фрагмент.',
+    spanish: 'El archivo supera el límite de 20 MiB. Envía un fragmento más corto.',
+  },
+  stt_download: {
+    italian: 'Non sono riuscito a scaricare questo file. Prova a inviarlo di nuovo.',
+    english: 'The file could not be downloaded. Please resend it.',
+    russian: 'Не удалось скачать файл. Отправь его ещё раз.',
+    spanish: 'No puedo descargar el archivo. Vuelve a enviarlo.',
+  },
+  stt_format: {
+    italian: 'Formato audio non leggibile. Prova un file OGG, WAV o MP3.',
+    english: 'Unsupported audio format. Try OGG, WAV or MP3.',
+    russian: 'Неподдерживаемый формат. Попробуй OGG, WAV или MP3.',
+    spanish: 'Formato incompatible. Prueba OGG, WAV o MP3.',
+  },
+  stt_empty_file: {
+    italian: 'Il file è vuoto.',
+    english: 'This file is empty.',
+    russian: 'Файл пуст.',
+    spanish: 'El archivo está vacío.',
+  },
+  stt_remote_unavailable: {
+    italian: 'Il motore remoto non è disponibile. Prova /trascrivi in locale.',
+    english: 'Remote speech recognition is unavailable. Try local /transcribe.',
+    russian: 'Удалённое распознавание недоступно. Попробуй локальное /stt.',
+    spanish: 'El motor remoto no está disponible. Prueba /stt en local.',
+  },
+  stt_unavailable: {
+    italian: 'La trascrizione locale non è disponibile. Controlla /capabilities.',
+    english: 'Local transcription is unavailable. Check /capabilities.',
+    russian: 'Локальная расшифровка недоступна. Проверь /capabilities.',
+    spanish: 'La transcripción local no está disponible. Consulta /capabilities.',
+  },
+  stt_queue_disabled: {
+    italian: 'La coda audio non è attiva in questa chat. Prova con un vocale fino a 30 secondi.',
+    english: 'Long audio processing is disabled here. Try a voice note of up to 30 seconds.',
+    russian: 'Обработка длинных аудио отключена. Пришли голосовое до 30 секунд.',
+    spanish: 'La cola de audio está desactivada. Prueba con una nota de voz de hasta 30 segundos.',
+  },
+  stt_queued: {
+    italian:
+      'Trascrizione locale in coda. Limite di 20 MiB. Il lavoro e i salvataggi scadono entro un’ora.',
+    english:
+      'Local transcription queued. The limit is 20 MiB. Work and checkpoints expire within an hour.',
+    russian:
+      'Локальная расшифровка в очереди. Лимит 20 МиБ. Задача и контрольные точки хранятся до часа.',
+    spanish:
+      'Transcripción local en cola. Límite de 20 MiB. La tarea y los avances caducan en una hora.',
+  },
+  stt_duplicate: {
+    italian: 'Questa richiesta è già stata presa in carico.',
+    english: 'This request has already been registered.',
+    russian: 'Этот запрос уже принят.',
+    spanish: 'Esta solicitud ya se ha registrado.',
+  },
+  stt_stop: {
+    italian: 'Annulla',
+    english: 'Cancel',
+    russian: 'Отменить',
+    spanish: 'Cancelar',
+  },
+  stt_progress: {
+    italian: 'Trascrizione in corso. Elaborati {seconds} secondi.',
+    english: 'Transcribing. Processed {seconds} seconds.',
+    russian: 'Расшифровка. Обработано {seconds} сек.',
+    spanish: 'Transcribiendo. Se han procesado {seconds} segundos.',
+  },
+  stt_done: {
+    italian: 'Trascrizione inviata.',
+    english: 'Transcript sent.',
+    russian: 'Расшифровка отправлена.',
+    spanish: 'Transcripción enviada.',
+  },
+  stt_quota: {
+    italian: 'Limite di utilizzo raggiunto. Trascrizione annullata.',
+    english: 'Usage limit reached. Transcription cancelled.',
+    russian: 'Лимит исчерпан. Расшифровка отменена.',
+    spanish: 'Límite alcanzado. Transcripción cancelada.',
+  },
+  stt_inactive: {
+    italian: 'Questa trascrizione non è attiva o non ti appartiene.',
+    english: 'This transcription has ended or belongs to someone else.',
+    russian: 'Эта задача завершена или принадлежит другому пользователю.',
+    spanish: 'Esta tarea ha finalizado o pertenece a otra persona.',
+  },
+  stt_cancelled: {
+    italian: 'Trascrizione annullata.',
+    english: 'Transcription cancelled.',
+    russian: 'Расшифровка отменена.',
+    spanish: 'Transcripción cancelada.',
+  },
+  stt_revoked: {
+    italian: 'La trascrizione richiede il consenso attivo dei partecipanti coinvolti.',
+    english: 'Transcription requires current consent from the participants involved.',
+    russian: 'Для расшифровки требуется согласие участников.',
+    spanish: 'La transcripción requiere el consentimiento vigente de los participantes.',
+  },
+  stt_timeout: {
+    italian: 'Tempo esaurito. Prova con un estratto più breve.',
+    english: 'The transcription timed out. Try a shorter clip.',
+    russian: 'Время истекло. Попробуй более короткий отрывок.',
+    spanish: 'Se agotó el tiempo. Prueba un fragmento más corto.',
+  },
+  stt_failed: {
+    italian: 'Trascrizione non riuscita. Riprova tra poco.',
+    english: 'Transcription failed. Try again shortly.',
+    russian: 'Ошибка расшифровки. Попробуй позже.',
+    spanish: 'La transcripción falló. Vuelve a intentarlo en breve.',
+  },
+  stt_untimed: {
+    italian: 'Il motore non ha fornito tempi utilizzabili. Puoi usare /trascrivi txt.',
+    english: 'The engine did not provide usable timestamps. Try /transcribe txt.',
+    russian: 'Нет отметок времени. Попробуй /stt txt.',
+    spanish: 'No hay marcas de tiempo disponibles. Prueba /stt txt.',
+  },
+  stt_gap: {
+    italian: 'Non ho trovato parlato in quel punto.',
+    english: 'No speech found at that point.',
+    russian: 'В указанное время речь не обнаружена.',
+    spanish: 'No hay voz en ese punto.',
+  },
   voice_description: {
     italian: 'Trasforma in vocale l’ultimo messaggio (o quello in reply)',
     english: 'Turn the last message (or the replied one) into a voice note',
@@ -638,10 +888,10 @@ export const translations: TranslationMap = {
 
   // ---- responses ----
   start_done: {
-    italian: 'GoonersBot è sveglio. Si cucina. 🍳',
-    english: "GoonersBot is awake. Let's cook. 🍳",
+    italian: 'GoonersBot è sveglio. Apri /pannello per le impostazioni e /help per i comandi.',
+    english: 'GoonersBot is awake. Open /panel for settings or /help for commands.',
     russian: 'GoonersBot проснулся. Погнали. 🍳',
-    spanish: 'GoonersBot está despierto. A cocinar. 🍳',
+    spanish: 'GoonersBot está despierto. Usa /panel para los ajustes y /help para los comandos.',
   },
   stop_done: {
     italian: 'GoonersBot va in stand-by. Chiamami quando ti serve di nuovo il caos.',
@@ -821,22 +1071,24 @@ export const translations: TranslationMap = {
     spanish: 'Aún no hay lore. Vivid un poco y volved.',
   },
   forget_done: {
-    italian: 'Dimenticato. Quel ricordo non esiste più, come la tua dignità.',
-    english: 'Forgotten. That memory is gone, like your dignity.',
-    russian: 'Забыто. Этого воспоминания больше нет, как и твоего достоинства.',
-    spanish: 'Olvidado. Ese recuerdo ya no existe, como tu dignidad.',
+    italian: 'Ricordo rimosso.',
+    english: 'Memory removed.',
+    spanish: 'Recuerdo eliminado.',
+    russian: 'Воспоминание удалено.',
   },
   forget_none: {
-    italian: 'Non c’era lore collegata a quel messaggio.',
-    english: 'No lore was tied to that message.',
-    russian: 'С тем сообщением не связан лор.',
-    spanish: 'No había lore ligada a ese mensaje.',
+    italian: 'Non trovo un ricordo eliminabile in questo topic.',
+    english: 'No removable memory found in this topic.',
+    spanish: 'No hay recuerdos que puedas borrar en este tema.',
+    russian: 'В этой теме нет доступных для удаления воспоминаний.',
   },
   forget_usage: {
-    italian: 'Rispondi a un messaggio con /forget, oppure (admin) /forget &lt;id&gt;.',
-    english: 'Reply to a message with /forget, or (admin) /forget &lt;id&gt;.',
-    russian: 'Ответь на сообщение командой /forget, или (админ) /forget &lt;id&gt;.',
-    spanish: 'Responde a un mensaje con /forget, o (admin) /forget &lt;id&gt;.',
+    italian:
+      'Rispondi al tuo messaggio con /forget oppure usa /forget &lt;ID&gt; con un ID di /facts.',
+    english: 'Reply to your message with /forget or use /forget &lt;ID&gt; with an ID from /facts.',
+    spanish: 'Responde a tu mensaje con /forget o usa /forget &lt;ID&gt; con un ID de /facts.',
+    russian:
+      'Ответьте на своё сообщение командой /forget или укажите /forget &lt;ID&gt; из /facts.',
   },
   forget_forbidden: {
     italian: 'Puoi dimenticare solo i tuoi messaggi; per quelli altrui serve un admin.',

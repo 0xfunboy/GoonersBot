@@ -1,3 +1,4 @@
+import type { RoundMetadata } from '../roundStore.js';
 export type CruciverbaDirection = 'O' | 'V';
 
 export interface CruciverbaCandidate {
@@ -14,6 +15,7 @@ export interface CruciverbaPlacedWord {
   clue: string;
   solved: boolean;
   solvedBy?: string;
+  solvedById?: number;
   solvedAt?: Date;
   /** Zero-based character indices revealed by hints (not yet solved). */
   revealedIndices: number[];
@@ -34,7 +36,7 @@ export interface CruciverbaPlayer {
   name?: string;
 }
 
-export interface CruciverbaGameState {
+export interface CruciverbaGameState extends RoundMetadata {
   chatId: number;
   roundNumber: number;
   theme: string;

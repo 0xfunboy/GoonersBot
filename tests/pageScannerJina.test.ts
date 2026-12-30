@@ -9,6 +9,25 @@ vi.mock('../src/utils/safeRemoteFetch.js', () => ({
 }));
 
 describe('PageScanner Jina Reader fallback', () => {
+  it('does not count a title and long meta description as readable text', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response('', { status: 404 }));
+    vi.stubGlobal('fetch', fetchMock);
+    fetchSafeRemoteBuffer.mockResolvedValue({
+      buffer: Buffer.from(
+        '<html><head><title>Label only</title><meta name="description" content="' +
+          'preview '.repeat(60) +
+          '"></head><body></body></html>',
+      ),
+      finalUrl: 'https://fixture.invalid/',
+      status: 200,
+      contentType: 'text/html',
+      headers: new Headers(),
+    });
+    const { PageScanner } = await import('../src/search/pageScanner.js');
+    const scanner = new PageScanner({ timeoutMs: 1000, maxBytes: 65536, userAgent: 'fixture' });
+    expect(await scanner.scan(['https://fixture.invalid/'])).toEqual([]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
   afterEach(() => {
     fetchSafeRemoteBuffer.mockReset();
     vi.unstubAllGlobals();

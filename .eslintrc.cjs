@@ -36,6 +36,12 @@ module.exports = {
   },
   overrides: [
     {
+      files: ['src/brain/**/*.ts'],
+      rules: {
+        'no-restricted-imports': ['error', {patterns: ['grammy', 'grammy/*', '**/telegram/**']}],
+      },
+    },
+    {
       files: ['tests/**/*.ts'],
       env: { node: true },
       rules: {

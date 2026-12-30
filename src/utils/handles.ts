@@ -26,3 +26,10 @@ export function formatPersonMention(person: { userHandle: string; firstName?: st
   }
   return person.firstName || person.userHandle;
 }
+
+/** Storage-only identity outside the namespace of legacy Telegram handles. */
+export function actorKey(telegramId: number): string {
+  if (!Number.isSafeInteger(telegramId) || telegramId < 1)
+    throw new Error('Invalid Telegram actor');
+  return `telegram:${telegramId}`;
+}

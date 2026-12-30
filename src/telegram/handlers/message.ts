@@ -1,5 +1,29 @@
+import { handleAnimeArchiveInteraction, sendArchiveResult } from './archiveDelivery.js';
+export { archiveResultResponse } from './archiveDelivery.js';
+import {
+  mediaSizeNotice,
+  shouldStopAfterDeterministicLinkMedia,
+  linkMediaHandlerErrorResult,
+  durationLimitVars,
+  isUnambiguousUrlFastPath,
+  mediaRehostFailureText,
+  sameUrl,
+} from './mediaRouting.js';
+export {
+  shouldStopAfterDeterministicLinkMedia,
+  linkMediaHandlerErrorResult,
+  formatMediaDuration,
+  shouldInspectRepliedMedia,
+  isUnambiguousUrlFastPath,
+} from './mediaRouting.js';
+import { inRollout } from '../../config/rollout.js';
+import { replyWithoutHistory } from '../withoutHistory.js';
+import { DeliveryJournal, requestedLinks } from '../delivery.js';
+import { publishOnce } from '../../services/autonomousPoster.js';
+import { isTelegramEntityParseError } from '../render.js';
+import { TurnBudget } from '../turnBudget.js';
 import { InlineKeyboard, InputFile, type Context as GrammyContext } from 'grammy';
-import type { ChatContext, CommandResponse, IncomingMessage, Person } from '../../domain/types.js';
+import type { ChatContext, IncomingMessage, Person } from '../../domain/types.js';
 import type { Services } from '../../services/index.js';
 import type { Env } from '../../config/env.js';
 import type { AddMessageMeta } from '../../storage/repositories/messages.js';
@@ -15,18 +39,14 @@ import { Cooldown } from '../../utils/rateLimit.js';
 import { childLogger } from '../../utils/logger.js';
 import { classifyMessage } from '../../ambient/classifier.js';
 import type { LinkMediaResult } from '../../services/linkMedia.js';
-import { extractUrls, mediaUrlKey } from '../../providers/media/linkMedia/url.js';
+import { extractUrls } from '../../providers/media/linkMedia/url.js';
 import { extractJokePremises } from '../../brain/repetitionGuard.js';
 import { ReplyGenerationUnavailableError } from '../../brain/responseGenerator.js';
-import { inferTextFeedback } from '../../brain/textFeedback.js';
 import { compileOperationRequests } from '../../companion/capabilities/dispatch.js';
 import { currentLlmUsage } from '../../providers/llm/requestContext.js';
 import {
   parseAnimeArchiveConfirmationDecision,
-  type AnimeArchiveAvailabilityCandidate,
-  type AnimeArchiveConfirmationResult,
   type AnimeArchivePreparationResult,
-  type AnimeArchiveServiceRejectReason,
 } from '../../anime/archive/service.js';
 import { animeArchiveSourceLabel } from '../../anime/archive/types.js';
 import {
@@ -40,8 +60,10 @@ import { cacheGeneratedImagePrompt } from '../../services/imagePromptCache.js';
 import { cacheCodeSnippet } from '../../services/codeSnippetCache.js';
 import { isRefusal } from '../../services/modelRouter.js';
 import { ImageProgressReporter } from '../imageProgress.js';
-import { classifyParoliereIntent } from '../../games/paroliere/cortex.js';
-import { classifyCruciverbaIntent } from '../../games/cruciverba/intent.js';
+import { definiteVoiceRejection } from '../speech.js';
+import { handleActiveGames } from './activeGames.js';
+import { loadMessageHistory } from './messageHistory.js';
+import { prepareIncomingMedia } from './incomingMedia.js';
 
 const log = childLogger('message');
 
@@ -54,59 +76,6 @@ export interface MessageDeps {
   services: Services;
   env: Env;
   botUsername: string;
-}
-
-/**
- * The deterministic link pipeline owns download success/failure. Conversation inference may run
- * only after a successful rehost (when addressed or passive replies are enabled); otherwise an
- * agent could mistake a merely resolved URL for a delivered Telegram media artifact.
- */
-export function shouldStopAfterDeterministicLinkMedia(input: {
-  handled: boolean;
-  failedUrlCount: number;
-  /** URLs found before entering the handler; remains trustworthy if the handler itself throws. */
-  detectedUrlCount?: number;
-  reason?: string;
-  addressed: boolean;
-  autoengageEnabled: boolean;
-}): boolean {
-  if (!input.handled && input.failedUrlCount > 0) return true;
-  // A thrown handler cannot report its own attempted/failed URLs reliably. The caller still knows
-  // whether it invoked the handler for a detected URL, so fail closed instead of letting an agent
-  // describe a media artifact that was never delivered.
-  if (!input.handled && input.reason === 'handler_error' && (input.detectedUrlCount ?? 0) > 0) {
-    return true;
-  }
-  return input.handled && !input.addressed && !input.autoengageEnabled;
-}
-
-/** Preserve deterministic ownership of every detected URL when the rehost handler itself fails. */
-export function linkMediaHandlerErrorResult(urls: readonly URL[]): LinkMediaResult {
-  const attemptedUrls = [...new Set(urls.map(String))];
-  return {
-    handled: false,
-    reason: 'handler_error',
-    ...(attemptedUrls.length > 0 ? { attemptedUrls, failedUrls: attemptedUrls } : {}),
-  };
-}
-
-/** Human-readable bounded-media durations without invoking the conversational model. */
-export function formatMediaDuration(seconds: number): string {
-  const total = Math.max(0, Math.round(seconds));
-  const hours = Math.floor(total / 3600);
-  const minutes = Math.floor((total % 3600) / 60);
-  const remainingSeconds = total % 60;
-  return hours > 0
-    ? `${hours}:${String(minutes).padStart(2, '0')}:${String(remainingSeconds).padStart(2, '0')}`
-    : `${minutes}:${String(remainingSeconds).padStart(2, '0')}`;
-}
-
-function durationLimitVars(result: LinkMediaResult): Record<string, string> | undefined {
-  if (result.reason !== 'duration_exceeded' || !result.durationLimit) return undefined;
-  return {
-    duration: formatMediaDuration(result.durationLimit.durationSeconds),
-    limit: formatMediaDuration(result.durationLimit.maxDurationSeconds),
-  };
 }
 
 function buildImagePlaygroundKeyboard(params: {
@@ -128,62 +97,6 @@ function buildImagePlaygroundKeyboard(params: {
     .text('📐 1:1', `sample_ratio|1:1|${promptId}`);
 }
 
-function explicitlyTargetsRepliedMedia(text: string): boolean {
-  return /\b(?:trascrivi|trascrizione|cosa (?:dice|ha detto)|che (?:dice|ha detto)|audio|video|vocale|media)\b.{0,50}\b(?:a cui rispondo|citato|reply|sopra|quello|quella)\b|\b(?:a cui rispondo|messaggio citato|reply)\b.{0,50}\b(?:audio|video|vocale|media|trascrivi)\b/iu.test(
-    text,
-  );
-}
-
-export function shouldInspectRepliedMedia(hadCurrentMedia: boolean, authoredText: string): boolean {
-  return !hadCurrentMedia || explicitlyTargetsRepliedMedia(authoredText);
-}
-
-/**
- * The only URL fast path allowed before semantic intent evaluation.
- *
- * A bare share (optionally addressed only by @bot and punctuation/emoji) keeps the chat's delegated
- * auto-rehost behavior. Any human words — especially a negation, audit request or question — force
- * the normal Cortex/evaluator path before a downloader can run.
- */
-export function isUnambiguousUrlFastPath(
-  text: string,
-  detectedUrls: readonly URL[],
-  botUsername: string,
-): boolean {
-  if (detectedUrls.length === 0) return false;
-  const username = botUsername.replace(/^@/, '');
-  const withoutUrls = text.replace(/https?:\/\/[^\s<>()]+/giu, ' ');
-  const withoutAddress = withoutUrls.replace(
-    new RegExp(`@${username.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'giu'),
-    ' ',
-  );
-  return withoutAddress.replace(/[\p{P}\p{S}\s]/gu, '').length === 0;
-}
-
-function currentMediaUnavailableMarker(kind: IncomingMessage['currentMediaKind']): string {
-  return `[CURRENT ${String(kind ?? 'media').toUpperCase()} PRESENT BUT NOT AVAILABLE FOR ANALYSIS]`;
-}
-
-function mediaRehostFailureText(
-  services: Services,
-  result: LinkMediaResult,
-  url: string,
-  language: string,
-): string {
-  if (result.reason === 'size_exceeded') {
-    return "⚠️ Il video supera il limite massimo di 100MB per l'upload tramite le API di Telegram.";
-  }
-  const durationVars = durationLimitVars(result);
-  if (durationVars) {
-    return (
-      services.localizer.t('media_rehost_duration_exceeded', durationVars, language) ??
-      `Rehost non disponibile: durata ${durationVars['duration']}, limite consentito ${durationVars['limit']}.`
-    );
-  }
-  return services.localizer.t('media_rehost_failed', { url }, language) ?? url;
-}
-
-/** Build message-storage metadata from the platform context. */
 function metaOf(person: Person, context: ChatContext): AddMessageMeta {
   const meta: AddMessageMeta = {
     telegramTopicId: context.threadId ?? null,
@@ -210,6 +123,22 @@ export async function handleMessage(
   message: IncomingMessage,
   deps: MessageDeps,
 ): Promise<void> {
+  const meter = new TurnBudget(ctx, deps.services, person, context, message);
+  try {
+    await processMessage(ctx, person, context, message, deps, meter);
+  } finally {
+    await meter.settle().catch((err) => log.error({ err }, 'turn accounting failed'));
+  }
+}
+
+async function processMessage(
+  ctx: GrammyContext,
+  person: Person,
+  context: ChatContext,
+  message: IncomingMessage,
+  deps: MessageDeps,
+  meter: TurnBudget,
+): Promise<void> {
   const { services, env, botUsername } = deps;
 
   await services.initializeContext(person, context);
@@ -223,281 +152,42 @@ export async function handleMessage(
   const tracking = await services.conversation.isTrackingEnabled(context.chatId);
   let addressed = !context.isGroup || context.isBotMentioned || context.isReplyToBot;
 
-  if (services.paroliere && message.messageText) {
-    const activeParoliere = await services.paroliere.getActiveGame(context.chatId);
-    if (activeParoliere) {
-      const intent = classifyParoliereIntent(message.messageText, {
-        isReplyToBot: context.isReplyToBot,
-        addressed,
-        botUsername,
-      });
-
-      if (intent.type !== 'assistant_message') {
-        const player = {
-          telegramId: person.telegramId,
-          userHandle: person.userHandle,
-          name: person.userHandle,
-        };
-        const prevAllIds = [
-          ...(activeParoliere.lastBoardMessageIds ?? []),
-          ...(activeParoliere.transientMessageIds ?? []),
-        ];
-        const prevTransientIds = [...(activeParoliere.transientMessageIds ?? [])];
-
-        const paroliereGuessTracking = (status: string, roundNumber?: number) =>
-          status === 'game_won' || status === 'word_hit' || status === 'game_over'
-            ? prevAllIds.length > 0
-              ? { replaceMessageIds: prevAllIds }
-              : {}
-            : status === 'invalid'
-              ? {
-                  ...(prevTransientIds.length > 0 ? { replaceMessageIds: prevTransientIds } : {}),
-                  onSentMessageIds: (ids: number[]) =>
-                    services.paroliere!.setTransientMessageIds(
-                      context.chatId,
-                      activeParoliere.roundNumber,
-                      ids,
-                    ),
-                }
-              : roundNumber !== undefined
-                ? {
-                    ...(prevAllIds.length > 0 ? { replaceMessageIds: prevAllIds } : {}),
-                    onSentMessageIds: (ids: number[]) =>
-                      services.paroliere!.setBoardMessageIds(context.chatId, roundNumber, ids),
-                  }
-                : {};
-
-        if (intent.type === 'letter_guess') {
-          const result = await services.paroliere.guess(context.chatId, player, intent.letter);
-          await sendResponse(ctx, {
-            text: result.message,
-            textFormat: 'html',
-            ...paroliereGuessTracking(result.status, result.game?.roundNumber),
-          });
-          return;
-        }
-
-        if (intent.type === 'word_guess') {
-          const result = await services.paroliere.guess(context.chatId, player, intent.word);
-          await sendResponse(ctx, {
-            text: result.message,
-            textFormat: 'html',
-            ...paroliereGuessTracking(result.status, result.game?.roundNumber),
-          });
-          return;
-        }
-
-        if (intent.type === 'request_hint') {
-          const willUnlockBoard = activeParoliere.cluesRevealed < activeParoliere.clues.length;
-          const hintMsg = await services.paroliere.unlockHint(context.chatId);
-          await sendResponse(ctx, {
-            text: hintMsg,
-            textFormat: 'html',
-            ...(willUnlockBoard
-              ? {
-                  ...(prevAllIds.length > 0 ? { replaceMessageIds: prevAllIds } : {}),
-                  onSentMessageIds: (ids: number[]) =>
-                    services.paroliere!.setBoardMessageIds(
-                      context.chatId,
-                      activeParoliere.roundNumber,
-                      ids,
-                    ),
-                }
-              : {
-                  ...(prevTransientIds.length > 0 ? { replaceMessageIds: prevTransientIds } : {}),
-                  onSentMessageIds: (ids: number[]) =>
-                    services.paroliere!.setTransientMessageIds(
-                      context.chatId,
-                      activeParoliere.roundNumber,
-                      ids,
-                    ),
-                }),
-          });
-          return;
-        }
-
-        if (intent.type === 'request_leaderboard') {
-          const lbMsg = await services.paroliere.getLeaderboardText(context.chatId);
-          await sendResponse(ctx, { text: lbMsg, textFormat: 'html' });
-          return;
-        }
-
-        if (intent.type === 'request_stop') {
-          const stopMsg = await services.paroliere.stopRound(context.chatId, player);
-          await sendResponse(ctx, {
-            text: stopMsg,
-            textFormat: 'html',
-            ...(prevAllIds.length > 0 ? { replaceMessageIds: prevAllIds } : {}),
-          });
-          return;
-        }
-      }
-    }
+  // terms gate
+  if (await services.terms.hasDeclined(person.userHandle, person.telegramId)) return;
+  if (!(await services.terms.hasAccepted(person.userHandle, person.telegramId))) {
+    if (!addressed) return;
+    const language = await services.getLanguage(context.chatId);
+    const header = termsHeader();
+    const localized = await localizeResponse(services, context.chatId, {
+      text: 'terms_text',
+      keyboard: termsKeyboard(services, language),
+      ...(header ? { imageBuffer: header } : {}),
+    });
+    const sent = await sendResponse(ctx, localized);
+    scheduleDelete(ctx, sent, 60_000); // personal prompt: self-destruct if not signed in 1 minute
+    return;
   }
-  if (services.cruciverba && message.messageText) {
-    const activeCruciverba = await services.cruciverba.getActiveGame(context.chatId);
-    if (activeCruciverba) {
-      const intent = classifyCruciverbaIntent(message.messageText, {
-        isReplyToBot: context.isReplyToBot,
-        addressed,
-        botUsername,
+
+  // approval gate: the model only talks to admins, approved users, or approved community chats.
+  // Non-approved DMs get the "request approval" notice (rate-limited); non-approved groups stay silent.
+  if (!services.isApproved(person, context)) {
+    if (!context.isGroup && addressed && dmInfoCooldown.tryAcquire(person.userHandle)) {
+      const localized = await localizeResponse(services, context.chatId, {
+        text: 'dm_info',
+        vars: { admin_handle: services.adminContact() },
       });
-
-      if (intent.type !== 'assistant_message') {
-        const player = {
-          telegramId: person.telegramId,
-          userHandle: person.userHandle,
-          name: person.userHandle,
-        };
-        const prevAllIds = [
-          ...(activeCruciverba.lastBoardMessageIds ?? []),
-          ...(activeCruciverba.transientMessageIds ?? []),
-        ];
-        const prevTransientIds = [...(activeCruciverba.transientMessageIds ?? [])];
-
-        const cruciverbaGuessTracking = (
-          hasImage: boolean,
-          status: string,
-          roundNumber?: number,
-        ) =>
-          hasImage
-            ? status === 'game_won'
-              ? prevAllIds.length > 0
-                ? { replaceMessageIds: prevAllIds }
-                : {}
-              : roundNumber !== undefined
-                ? {
-                    ...(prevAllIds.length > 0 ? { replaceMessageIds: prevAllIds } : {}),
-                    onSentMessageIds: (ids: number[]) =>
-                      services.cruciverba!.setBoardMessageIds(context.chatId, roundNumber, ids),
-                  }
-                : {}
-            : {
-                ...(prevTransientIds.length > 0 ? { replaceMessageIds: prevTransientIds } : {}),
-                onSentMessageIds: (ids: number[]) =>
-                  services.cruciverba!.setTransientMessageIds(
-                    context.chatId,
-                    activeCruciverba.roundNumber,
-                    ids,
-                  ),
-              };
-
-        if (intent.type === 'slot_guess') {
-          const result = await services.cruciverba.guess(
-            context.chatId,
-            player,
-            `${intent.number}${intent.direction ?? ''} ${intent.word}`,
-          );
-          await sendResponse(ctx, {
-            text: result.message,
-            textFormat: 'html',
-            ...(result.imageBuffer ? { imageBuffer: result.imageBuffer } : {}),
-            ...cruciverbaGuessTracking(
-              Boolean(result.imageBuffer),
-              result.status,
-              result.game?.roundNumber,
-            ),
-          });
-          return;
-        }
-
-        if (intent.type === 'batch_guess') {
-          const result = await services.cruciverba.guessBatch(
-            context.chatId,
-            player,
-            intent.guesses,
-          );
-          await sendResponse(ctx, {
-            text: result.message,
-            textFormat: 'html',
-            ...(result.imageBuffer ? { imageBuffer: result.imageBuffer } : {}),
-            ...cruciverbaGuessTracking(
-              Boolean(result.imageBuffer),
-              result.status,
-              result.game?.roundNumber,
-            ),
-          });
-          return;
-        }
-
-        if (intent.type === 'word_guess') {
-          const result = await services.cruciverba.guess(context.chatId, player, intent.word);
-          await sendResponse(ctx, {
-            text: result.message,
-            textFormat: 'html',
-            ...(result.imageBuffer ? { imageBuffer: result.imageBuffer } : {}),
-            ...cruciverbaGuessTracking(
-              Boolean(result.imageBuffer),
-              result.status,
-              result.game?.roundNumber,
-            ),
-          });
-          return;
-        }
-
-        if (intent.type === 'request_hint') {
-          const slotArg =
-            intent.number !== undefined && intent.direction
-              ? `${intent.number}${intent.direction}`
-              : undefined;
-          const hint = await services.cruciverba.revealHint(context.chatId, slotArg);
-          await sendResponse(ctx, {
-            text: hint.text,
-            textFormat: 'html',
-            ...(hint.imageBuffer ? { imageBuffer: hint.imageBuffer } : {}),
-            ...(hint.imageBuffer && hint.roundNumber !== undefined
-              ? {
-                  ...(prevAllIds.length > 0 ? { replaceMessageIds: prevAllIds } : {}),
-                  onSentMessageIds: (ids: number[]) =>
-                    services.cruciverba!.setBoardMessageIds(context.chatId, hint.roundNumber!, ids),
-                }
-              : {}),
-          });
-          return;
-        }
-
-        if (intent.type === 'request_grid') {
-          const status = await services.cruciverba.renderStatus(context.chatId);
-          await sendResponse(ctx, {
-            text: status.text,
-            textFormat: 'html',
-            ...(status.imageBuffer ? { imageBuffer: status.imageBuffer } : {}),
-            ...(status.imageBuffer && status.roundNumber !== undefined
-              ? {
-                  ...(prevAllIds.length > 0 ? { replaceMessageIds: prevAllIds } : {}),
-                  onSentMessageIds: (ids: number[]) =>
-                    services.cruciverba!.setBoardMessageIds(
-                      context.chatId,
-                      status.roundNumber!,
-                      ids,
-                    ),
-                }
-              : {}),
-          });
-          return;
-        }
-
-        if (intent.type === 'request_leaderboard') {
-          const lb = await services.cruciverba.getLeaderboardText(context.chatId);
-          await sendResponse(ctx, { text: lb, textFormat: 'html' });
-          return;
-        }
-
-        if (intent.type === 'request_stop') {
-          const stopped = await services.cruciverba.stopRound(context.chatId, player);
-          await sendResponse(ctx, {
-            text: stopped.text,
-            textFormat: 'html',
-            ...(stopped.imageBuffer ? { imageBuffer: stopped.imageBuffer } : {}),
-            ...(stopped.imageBuffer && prevAllIds.length > 0
-              ? { replaceMessageIds: prevAllIds }
-              : {}),
-          });
-          return;
-        }
-      }
+      await sendResponse(ctx, localized);
     }
+    return;
   }
+
+  if (context.withoutHistory) {
+    return replyWithoutHistory(ctx, services, person, context, message, meter, addressed);
+  }
+
+  if (await handleActiveGames({ ctx, services, person, context, message, addressed, botUsername }))
+    return;
+
   let socialQuestionResolution: import('../../social/index.js').SocialQuestionResolution | null =
     null;
   const mediaUrls = message.messageText
@@ -539,35 +229,6 @@ export async function handleMessage(
   // only as context and costs neither a model request nor a group quota turn.
   const autoengageEnabled =
     !addressed && tracking && (await services.storage.chats.getAutoengage(context.chatId));
-
-  // terms gate
-  if (await services.terms.hasDeclined(person.userHandle)) return;
-  if (!(await services.terms.hasAccepted(person.userHandle))) {
-    if (!addressed) return;
-    const language = await services.getLanguage(context.chatId);
-    const header = termsHeader();
-    const localized = await localizeResponse(services, context.chatId, {
-      text: 'terms_text',
-      keyboard: termsKeyboard(services, language),
-      ...(header ? { imageBuffer: header } : {}),
-    });
-    const sent = await sendResponse(ctx, localized);
-    scheduleDelete(ctx, sent, 60_000); // personal prompt: self-destruct if not signed in 1 minute
-    return;
-  }
-
-  // approval gate: the model only talks to admins, approved users, or approved community chats.
-  // Non-approved DMs get the "request approval" notice (rate-limited); non-approved groups stay silent.
-  if (!services.isApproved(person, context)) {
-    if (!context.isGroup && addressed && dmInfoCooldown.tryAcquire(person.userHandle)) {
-      const localized = await localizeResponse(services, context.chatId, {
-        text: 'dm_info',
-        vars: { admin_handle: services.adminContact() },
-      });
-      await sendResponse(ctx, localized);
-    }
-    return;
-  }
 
   const bypassGroupPlan = services.bypassesGroupPlan(person, context);
 
@@ -632,127 +293,21 @@ export async function handleMessage(
     return;
   }
 
-  const [history, mode, recentGlobalReplies, recentPersonalReplies] = await Promise.all([
-    services.conversation.getRecent(context.chatId, undefined, context.threadId ?? null),
-    services.modes.getActive(context.chatId),
-    services.storage.botReplies.getRecent(context.chatId, 10),
-    services.storage.botReplies.getRecentFor(context.chatId, person.userHandle, 8),
-  ]);
-  const recentReplies = [...recentPersonalReplies, ...recentGlobalReplies]
-    .filter(
-      (reply, index, all) =>
-        all.findIndex(
-          (candidate) =>
-            (reply._id && candidate._id === reply._id) ||
-            (candidate.messageId === reply.messageId &&
-              candidate.createdAt.getTime() === reply.createdAt.getTime()),
-        ) === index,
-    )
-    .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
-    .slice(0, 14);
-  const modeName = mode?.name ?? 'Default';
-  const modeDescription = mode?.description ?? 'Natural group participant.';
-
-  // Textual feedback must affect the VERY NEXT response, not a scheduler pass 90 seconds later.
-  // We score only an exact reply to a known bot message, so random "basta" in group chatter cannot
-  // train unrelated output. The background job remains as durability/backfill for missed updates.
-  if (context.repliedToMessageId !== undefined && message.messageText?.trim()) {
-    const targetReply = recentReplies.find(
-      (reply) =>
-        reply.messageId === context.repliedToMessageId ||
-        reply.messageIds?.includes(context.repliedToMessageId as number),
-    );
-    if (targetReply) {
-      const feedback = inferTextFeedback([message.messageText]);
-      if (feedback.score !== 0) {
-        targetReply.feedbackScore = feedback.score;
-        targetReply.feedbackReasons = feedback.reasons;
-        if (targetReply._id) {
-          await services.storage.botReplies
-            .setFeedback(targetReply._id, feedback.score, feedback.reasons)
-            .catch((err) => log.debug({ err }, 'immediate textual feedback persistence failed'));
-        }
-        if (feedback.score < 0) {
-          await Promise.all(
-            targetReply.usedMemoryIds.map((memoryId) =>
-              services.lore.adjustSalience(memoryId, -0.1, false).catch(() => undefined),
-            ),
-          );
-        }
-        log.info(
-          {
-            chatId: context.chatId,
-            botMessageId: context.repliedToMessageId,
-            score: feedback.score,
-            reasons: feedback.reasons,
-          },
-          'immediate textual feedback applied',
-        );
-      }
-    }
-  }
-  const recentNegativeFeedback = recentReplies.some((r) => (r.feedbackScore ?? 0) < 0);
-
-  const language = await services.getLanguage(context.chatId);
-
-  // Transcribe CURRENT voice/audio/video first and retain explicit provenance in the semantic text.
-  // A current video replying to an older bot voice must never silently become "the replied audio".
-  const authoredTextBeforeMedia = message.messageText;
-  const hadCurrentMedia = message.currentMediaKind !== undefined;
-  const hadCurrentAudio = Boolean(message.audioBuffer);
-  const wasVoice = hadCurrentAudio;
-  let currentMediaTranscript = false;
-  if (hadCurrentAudio && services.stt.enabled && message.audioBuffer) {
-    const spoken = await services.media.transcribeVoice(
-      message.audioBuffer,
-      message.audioMime ?? 'audio/ogg',
-      { language },
-    );
-    if (spoken) {
-      message.messageText = `${message.messageText ? `${message.messageText}\n` : ''}[CURRENT ${String(message.currentMediaKind ?? 'MEDIA').toUpperCase()} TRANSCRIPT]: ${spoken}`;
-      currentMediaTranscript = true;
-      log.info(
-        { chatId: context.chatId, chars: spoken.length, mediaKind: message.currentMediaKind },
-        'current media transcribed',
-      );
-    } else {
-      log.info(
-        { chatId: context.chatId, mediaKind: message.currentMediaKind },
-        'current media transcription empty (muted / no speech / failed)',
-      );
-    }
-    message.audioBuffer = undefined; // avoid re-transcription downstream
-  }
-
-  const currentMediaHasUsableVisual = Boolean(message.imageBuffer || message.videoBuffer);
-  if (hadCurrentMedia && !currentMediaTranscript && !currentMediaHasUsableVisual) {
-    message.messageText = `${message.messageText ? `${message.messageText}\n` : ''}${currentMediaUnavailableMarker(message.currentMediaKind)}`;
-  }
-
-  // Replied media is SECONDARY context. Automatically inspect it only when there is no current media,
-  // or when the user's authored text explicitly asks about the replied media. This prevents an old
-  // bot voice/video from hijacking a new attachment's topic when both exist in one Telegram update.
-  const repliedMedia = message.repliedAudioBuffer ?? message.repliedVideoBuffer;
-  const mayUseRepliedMedia = shouldInspectRepliedMedia(hadCurrentMedia, authoredTextBeforeMedia);
-  if (repliedMedia && services.stt.enabled && mayUseRepliedMedia) {
-    const spoken = await services.media.transcribeVoice(
-      repliedMedia,
-      message.repliedAudioMime ?? 'video/mp4',
-      { language },
-    );
-    if (spoken) {
-      message.messageText = `${message.messageText ? `${message.messageText}\n` : ''}[REPLIED MEDIA TRANSCRIPT — SECONDARY CONTEXT]: ${spoken}`;
-      log.info({ chatId: context.chatId, chars: spoken.length }, 'replied media transcribed');
-    } else {
-      log.info({ chatId: context.chatId }, 'replied media transcription empty (muted / no speech)');
-    }
-    message.repliedAudioBuffer = undefined; // consumed (keep repliedVideoBuffer for a referenced visual)
-  } else if (repliedMedia && hadCurrentMedia) {
-    log.info(
-      { chatId: context.chatId, currentMediaKind: message.currentMediaKind },
-      'replied media ignored because current media owns the turn',
-    );
-  }
+  const { history, mode, modeName, modeDescription, recentReplies, recentNegativeFeedback } =
+    await loadMessageHistory(services, person, context, message);
+  const media = await prepareIncomingMedia({
+    ctx,
+    context,
+    person,
+    services,
+    env,
+    message,
+    meter,
+    addressed,
+    bypassGroupPlan,
+  });
+  if (!media) return;
+  const { language, authoredTextBeforeMedia, wasVoice } = media;
 
   // Link-media rehost: if the message has media URLs, download and re-upload them as Telegram
   // attachments. Unaddressed -> rehost and stop; addressed -> rehost + feed media context to the AI.
@@ -789,7 +344,7 @@ export async function handleMessage(
         operationRequest: operation,
       })),
     };
-    if (services.companionWork.canDefer(input)) {
+    if (inRollout(env, context.chatId, 'background') && services.companionWork.canDefer(input)) {
       const queued = await services.companionWork.submit(input, {
         botId: ctx.me.id,
         updateId: ctx.update.update_id,
@@ -845,8 +400,7 @@ export async function handleMessage(
           '⚠️ Quota media giornaliera esaurita per questo gruppo! I rehost e i download riprenderanno automaticamente dopo la mezzanotte (00:00).';
         initialFailureNoticeMessageId = (await ctx.reply(notice).catch(() => null))?.message_id;
       } else if (linkMedia.reason === 'size_exceeded') {
-        const notice =
-          "⚠️ Il video supera il limite massimo di 100MB per l'upload tramite le API di Telegram.";
+        const notice = mediaSizeNotice(services);
         initialFailureNoticeMessageId = (await ctx.reply(notice).catch(() => null))?.message_id;
       } else {
         const durationVars = durationLimitVars(linkMedia);
@@ -983,41 +537,8 @@ export async function handleMessage(
     return;
   }
 
-  // usage pre-check
-  if (
-    !(await services.usage.isUnderLimit(
-      person.userHandle,
-      message.messageText,
-      Boolean(message.imageBuffer),
-      Boolean(message.audioBuffer),
-    ))
-  ) {
-    const limit = await services.usage.getLimit(person.userHandle);
-    const localized = await localizeResponse(services, context.chatId, {
-      text: 'usage_limit_exceeded',
-      vars: { user_handle: person.userHandle, usage_limit: limit },
-    });
-    await sendResponse(ctx, localized);
-    return;
-  }
-
-  const quota = bypassGroupPlan
-    ? { allowed: true, tokenReservation: 0 }
-    : await services.quota.admitConversation({
-        chatId: context.chatId,
-        telegramId: person.telegramId,
-        passive: !addressed,
-      });
-  if (!quota.allowed) {
-    if (addressed) {
-      const localized = await localizeResponse(services, context.chatId, {
-        text: 'group_quota_exceeded',
-        vars: { reason: quota.reason ?? 'limit', retry_after: quota.retryAfterSeconds ?? 0 },
-      });
-      await sendResponse(ctx, localized);
-    }
-    return;
-  }
+  const quota = await meter.admit(addressed, bypassGroupPlan);
+  if (!quota) return;
 
   if (quota.thresholdAlert) {
     const alertText =
@@ -1073,6 +594,9 @@ export async function handleMessage(
   }, 4000);
   actionTimer.unref();
 
+  const journal = new DeliveryJournal();
+  const botMessageIds: number[] = [];
+  let startedSending = false;
   let pendingNaturalOfferId: string | undefined;
   let imageProgressReporter: ImageProgressReporter | null = null;
   const onImageProgress = async (update: { prompt: string; percent: number; stage?: string }) => {
@@ -1090,7 +614,10 @@ export async function handleMessage(
     }
   };
   try {
+    const preferences = await services.storage.chats.get?.(context.chatId);
+    const topicReplyLimit = preferences?.topicReplyLimits?.[String(context.threadId ?? 'main')];
     const outcome = await services.reply.generateReply({
+      ...(topicReplyLimit ? { topicReplyLimit } : {}),
       ...(ctx.me?.id !== undefined ? { botId: ctx.me.id } : {}),
       ...(ctx.update?.update_id !== undefined ? { updateId: ctx.update.update_id } : {}),
       person,
@@ -1116,6 +643,7 @@ export async function handleMessage(
       allowCapabilityInstall: services.permissions.isBotAdminPerson(person),
       onImageProgress,
     });
+    meter.outcome = outcome;
     if (outcome.suppressed) {
       await (imageProgressReporter as ImageProgressReporter | null)
         ?.delete()
@@ -1130,6 +658,23 @@ export async function handleMessage(
       };
     }
 
+    meter.outcome = outcome;
+    if (outcome.privateMail) {
+      // Never re-enter the generative, TTS, memory or debug path with a private mailbox response.
+      if (
+        outcome.suppressed ||
+        !outcome.text.trim() ||
+        !addressed ||
+        !(await services.email.mayAccess(person, context))
+      )
+        return;
+      startedSending = true;
+      await ctx.reply(outcome.text.slice(0, 4000), {
+        protect_content: true,
+        link_preview_options: { is_disabled: true },
+      });
+      return;
+    }
     if (outcome.suppressed) {
       await services.conversation.addUserMessage(
         context.chatId,
@@ -1141,6 +686,7 @@ export async function handleMessage(
         await services.storage.brainDebug
           .record({
             chatId: context.chatId,
+            telegramTopicId: context.threadId ?? null,
             ...(context.messageId !== undefined ? { inputMessageId: context.messageId } : {}),
             createdAt: new Date(),
             scene: outcome.scene,
@@ -1161,13 +707,6 @@ export async function handleMessage(
             finalText: '',
           })
           .catch((err) => log.debug({ err }, 'suppressed brain debug record failed'));
-      }
-      if (!bypassGroupPlan) {
-        await services.quota.recordLlmTokens(
-          context.chatId,
-          outcome.usage.inputTokens + outcome.usage.outputTokens,
-          quota.tokenReservation ?? 0,
-        );
       }
       log.debug(
         { chatId: context.chatId, reason: outcome.evaluation.reason },
@@ -1219,7 +758,7 @@ export async function handleMessage(
     const replyOpts = replyTo ? { reply_parameters: { message_id: replyTo } } : {};
     let botMessageId: number | undefined;
     let socialQuestionMessageId: number | undefined;
-    const botMessageIds: number[] = [];
+
     const rememberBotMessage = (messageId: number): void => {
       if (!botMessageIds.includes(messageId)) botMessageIds.push(messageId);
       botMessageId ??= messageId;
@@ -1240,7 +779,6 @@ export async function handleMessage(
           estimatedUsage: outcome.usage.estimated,
           styleVariant: outcome.styleVariant,
           action: outcome.evaluation.action,
-          tail: finalText.replace(/\s+/g, ' ').trim().slice(-180),
         },
         'sending final text reply',
       );
@@ -1255,17 +793,12 @@ export async function handleMessage(
       outcome.imageUrl ||
       outcome.videoBuffer,
     );
-    const hasExplicitImageArtifact = Boolean(
-      outcome.imageBuffer ||
-      outcome.imageUrl ||
-      outcome.generatedArtifacts?.some((artifact) => artifact.kind === 'image'),
-    );
     const suppressContradictoryRefusal = hasExplicitArtifact && isRefusal(finalText);
-    const suppressImageFillerText = hasExplicitImageArtifact;
-    const textToSend = suppressContradictoryRefusal || suppressImageFillerText ? '' : finalText;
+    const textToSend = suppressContradictoryRefusal ? '' : finalText;
+    startedSending = true;
     if (suppressContradictoryRefusal) {
       log.warn(
-        { chatId: context.chatId, messageId: context.messageId, finalText },
+        { chatId: context.chatId, messageId: context.messageId },
         'suppressed contradictory refusal text because explicit media artifact was generated',
       );
     }
@@ -1282,18 +815,24 @@ export async function handleMessage(
       if (wantVoiceReply) {
         const ogg = await services.tts.synth(textToSend, language);
         if (ogg) {
-          const sent = await ctx.replyWithVoice(new InputFile(ogg), replyOpts);
-          rememberBotMessage(sent.message_id);
-          voiceSent = true;
+          try {
+            const sent = await ctx.replyWithVoice(new InputFile(ogg), replyOpts);
+            rememberBotMessage(sent.message_id);
+            journal.record('voice_text', [sent.message_id]);
+            voiceSent = true;
+          } catch (error) {
+            if (!definiteVoiceRejection(error)) {
+              log.warn('voice delivery uncertain, suppressing duplicate text');
+              return;
+            }
+            log.info('voice rejected, sending generated text instead');
+          }
         }
       }
       if (!voiceSent) {
         const chunks = splitTelegramMarkdown(textToSend);
         let entityKeyboard = buildEntityLinkKeyboard(outcome.providerBundle.sources, textToSend);
-        const repliedText =
-          ctx.message?.reply_to_message && 'text' in ctx.message.reply_to_message
-            ? ctx.message.reply_to_message.text
-            : undefined;
+        const repliedText = context.repliedToText;
         const userSnippet =
           extractCodeSnippet(message.messageText) ?? extractCodeSnippet(repliedText);
         if (
@@ -1314,29 +853,23 @@ export async function handleMessage(
             ...(isLast && entityKeyboard ? { reply_markup: entityKeyboard } : {}),
             parse_mode: rendered.parseMode,
           };
-          const sent = await ctx.reply(rendered.text, options).catch(async (err) => {
-            log.warn({ err, chatId: context.chatId, index }, 'formatted text send failed');
-            if (index === 0 && isTelegramReplyTargetMissingError(err)) {
-              log.warn(
-                { chatId: context.chatId, inputMessageId: context.messageId },
-                'reply target disappeared; sending generated text without reply_parameters',
-              );
-              return ctx
-                .reply(rendered.text, {
-                  parse_mode: rendered.parseMode,
+          const sent = await publishOnce(
+            index === 0 ? outcome.newsDelivery : undefined,
+            async () => {
+              try {
+                return await ctx.reply(rendered.text, options);
+              } catch (error) {
+                const missing = index === 0 && isTelegramReplyTargetMissingError(error);
+                if (!missing && !isTelegramEntityParseError(error)) throw error;
+                return ctx.reply(telegramPlainText(chunk, 'markdown'), {
+                  ...(index === 0 && !missing ? replyOpts : {}),
                   ...(isLast && entityKeyboard ? { reply_markup: entityKeyboard } : {}),
-                })
-                .catch(() =>
-                  ctx.reply(telegramPlainText(chunk, 'markdown'), {
-                    ...(isLast && entityKeyboard ? { reply_markup: entityKeyboard } : {}),
-                  }),
-                );
-            }
-            return ctx.reply(telegramPlainText(chunk, 'markdown'), {
-              ...(index === 0 ? replyOpts : {}),
-              ...(isLast && entityKeyboard ? { reply_markup: entityKeyboard } : {}),
-            });
-          });
+                });
+              }
+            },
+          );
+          if (!sent) return;
+          journal.record('text', [sent.message_id]);
           rememberBotMessage(sent.message_id);
         }
         if (outcome.socialQuestion) socialQuestionMessageId = botMessageIds.at(-1);
@@ -1423,64 +956,52 @@ export async function handleMessage(
       const captionTail = outcome.music.truncated
         ? `\n(taglio ai primi ${Math.round(services.config.music.maxDurationSeconds / 60)} min)`
         : '';
-      const sent = await ctx
-        .replyWithVoice(new InputFile(outcome.music.ogg), {
+      const sent = await journal.attempt('music', () =>
+        ctx.replyWithVoice(new InputFile(outcome.music!.ogg), {
           ...musicReplyOpts,
           caption: captionHead + captionTail,
           parse_mode: 'HTML',
-        })
-        .catch((err) => {
-          log.warn({ err }, 'music voice send failed');
-          return null;
-        });
+        }),
+      );
       if (sent) rememberBotMessage(sent.message_id);
     }
-    const alreadyRehosted =
-      outcome.linkMediaUrl !== undefined &&
-      (initialLinkMedia?.handledUrls ?? []).some((url) => sameUrl(url, outcome.linkMediaUrl!));
-    const alreadyAttempted =
-      outcome.linkMediaUrl !== undefined &&
-      (initialLinkMedia?.attemptedUrls ?? []).some((url) => sameUrl(url, outcome.linkMediaUrl!));
-    if (outcome.linkMediaUrl && !alreadyAttempted) {
-      const sent = await services.linkMedia.rehostUrl({
-        ctx,
-        context,
-        url: outcome.linkMediaUrl,
-        addressed: true,
-        quotaBypass: bypassGroupPlan,
-      });
-      for (const messageId of sent.messageIds ?? []) rememberBotMessage(messageId);
-      if (!sent.handled) {
-        const fallback = await ctx.reply(
-          mediaRehostFailureText(services, sent, outcome.linkMediaUrl, language),
+    for (const url of requestedLinks(outcome)) {
+      const wasAttempted = initialLinkMedia?.attemptedUrls?.some((link) => sameUrl(link, url));
+      if (initialLinkMedia?.handledUrls?.some((link) => sameUrl(link, url))) {
+        const ids = initialLinkMedia.messageIds ?? [];
+        journal.record('link_media', ids, ids.length ? 'delivered' : 'unknown');
+        continue;
+      }
+      const result = wasAttempted
+        ? initialLinkMedia
+        : await services.linkMedia
+            .rehostUrl({
+              ctx,
+              context,
+              url,
+              addressed: true,
+              quotaBypass: bypassGroupPlan,
+            })
+            .catch(() => undefined);
+      const ids = result?.messageIds ?? [];
+      for (const id of ids) rememberBotMessage(id);
+      journal.record('link_media', ids, result?.handled && ids.length ? 'delivered' : 'unknown');
+      if (
+        result &&
+        !result.handled &&
+        !(wasAttempted && initialFailureNoticeMessageId !== undefined)
+      ) {
+        const notice = await ctx.reply(
+          mediaRehostFailureText(services, result, url, language),
           replyOpts,
         );
-        rememberBotMessage(fallback.message_id);
+        rememberBotMessage(notice.message_id);
       }
-    } else if (
-      outcome.linkMediaUrl &&
-      alreadyAttempted &&
-      !alreadyRehosted &&
-      initialFailureNoticeMessageId === undefined
-    ) {
-      const fallback = await ctx.reply(
-        mediaRehostFailureText(
-          services,
-          initialLinkMedia ?? { handled: false },
-          outcome.linkMediaUrl,
-          language,
-        ),
-        replyOpts,
-      );
-      rememberBotMessage(fallback.message_id);
     }
     if (outcome.audioBuffer && !hasGeneratedArtifacts) {
-      const sent = await ctx
-        .replyWithVoice(new InputFile(outcome.audioBuffer), replyOpts)
-        .catch((err) => {
-          log.warn({ err }, 'generated voice send failed');
-          return null;
-        });
+      const sent = await journal.attempt('voice', () =>
+        ctx.replyWithVoice(new InputFile(outcome.audioBuffer!), replyOpts),
+      );
       if (sent) rememberBotMessage(sent.message_id);
     }
 
@@ -1497,10 +1018,7 @@ export async function handleMessage(
         ...(outcome.imageSpoiler ? { has_spoiler: true } : {}),
         reply_markup: playgroundKb,
       };
-      const sent = await ctx.replyWithPhoto(photo, imageOptions).catch((err) => {
-        log.warn({ err }, 'image send failed');
-        return null;
-      });
+      const sent = await journal.attempt('image', () => ctx.replyWithPhoto(photo, imageOptions));
       if (sent) rememberBotMessage(sent.message_id);
       if (imageProgressReporter) {
         await (imageProgressReporter as ImageProgressReporter).delete().catch(() => undefined);
@@ -1509,24 +1027,21 @@ export async function handleMessage(
     if (outcome.videoBuffer && !hasGeneratedArtifacts) {
       // supports_streaming + poster => inline autoplaying clip instead of a downloadable file
       const meta = outcome.videoMeta ?? {};
-      const sent = await ctx
-        .replyWithVideo(new InputFile(outcome.videoBuffer), {
+      const sent = await journal.attempt('video', () =>
+        ctx.replyWithVideo(new InputFile(outcome.videoBuffer!), {
           supports_streaming: true,
           ...(outcome.videoSpoiler ? { has_spoiler: true } : {}),
           ...(typeof meta.width === 'number' ? { width: meta.width } : {}),
           ...(typeof meta.height === 'number' ? { height: meta.height } : {}),
           ...(typeof meta.duration === 'number' ? { duration: meta.duration } : {}),
           ...(meta.thumbnail ? { thumbnail: new InputFile(meta.thumbnail) } : {}),
-        })
-        .catch((err) => {
-          log.warn({ err }, 'generated video send failed');
-          return null;
-        });
+        }),
+      );
       if (sent) rememberBotMessage(sent.message_id);
     }
     for (const artifact of outcome.generatedArtifacts ?? []) {
       if (artifact.kind === 'link_media' || artifact.kind === 'anime_archive') continue;
-      const sent =
+      const sent = await journal.attempt(artifact.kind, async () =>
         artifact.kind === 'document'
           ? await ctx.replyWithDocument(new InputFile(artifact.buffer, artifact.name), replyOpts)
           : artifact.kind === 'image'
@@ -1552,15 +1067,35 @@ export async function handleMessage(
               : await ctx.replyWithVoice(
                   new InputFile(artifact.kind === 'music' ? artifact.result.ogg : artifact.buffer),
                   replyOpts,
-                );
-      rememberBotMessage(sent.message_id);
+                ),
+      );
+      if (sent) rememberBotMessage(sent.message_id);
+    }
+    if (journal.partial) {
+      const missing = journal.receipts.filter(
+        (r) => r.status !== 'delivered' && r.kind !== 'link_media',
+      );
+      if (missing.length) {
+        const alert = await ctx
+          .reply(
+            language.startsWith('it')
+              ? `Consegna non confermata per ${missing.length} allegati. Verifica prima di riprovare.`
+              : `Delivery unconfirmed for ${missing.length} attachments. Check before retrying.`,
+            replyOpts,
+          )
+          .catch(() => undefined);
+        if (alert) rememberBotMessage(alert.message_id);
+      }
     }
     if (imageProgressReporter) {
       await (imageProgressReporter as ImageProgressReporter).delete().catch(() => undefined);
     }
     if (outcome.companionTaskId && services.companionWork) {
-      for (const [index, messageId] of botMessageIds.entries()) {
-        if (index === 0 && outcome.styleVariant === 'companion:queued') {
+      const progressId = journal.receipts.find(
+        (receipt) => receipt.status === 'delivered' && receipt.kind === 'text',
+      )?.messageIds[0];
+      for (const messageId of botMessageIds) {
+        if (messageId === progressId && outcome.styleVariant === 'companion:queued') {
           await services.companionWork.attachProgressMessage(
             outcome.companionTaskId,
             person,
@@ -1602,17 +1137,19 @@ export async function handleMessage(
       outcome.transcribedUserMessage,
       metaOf(person, context),
     );
+    if (!botMessageIds.length) return;
+    const deliveredText = journal.has('text') || journal.has('voice_text') ? textToSend : '';
     await services.conversation.addBotMessage(
       context.chatId,
       {
-        messageText: finalText || null,
+        messageText: deliveredText || null,
         timestamp: message.timestamp,
-        imageDescription: outcome.imageUrl || outcome.imageBuffer ? 'generated image' : null,
-        voiceDescription: outcome.music
-          ? outcome.music.title
-          : outcome.linkMediaUrl
+        imageDescription: journal.has('image') ? 'generated image' : null,
+        voiceDescription: journal.has('music')
+          ? (outcome.music?.title ?? 'music')
+          : journal.has('link_media')
             ? 'downloaded media'
-            : outcome.audioBuffer
+            : journal.has('voice')
               ? 'voice note'
               : null,
       },
@@ -1622,44 +1159,19 @@ export async function handleMessage(
       },
     );
 
-    // record usage
-    const points =
-      outcome.usage.inputTokens + outcome.usage.outputTokens + outcome.imageCalls * 100;
-    await services.usage.record({
-      handle: person.userHandle,
-      chatId: context.chatId,
-      provider: services.llm.name,
-      model: outcome.model,
-      inputTokens: outcome.usage.inputTokens,
-      outputTokens: outcome.usage.outputTokens,
-      estimatedTokens: outcome.usage.estimated
-        ? outcome.usage.inputTokens + outcome.usage.outputTokens
-        : 0,
-      imageCalls: outcome.imageCalls,
-      transcriptionCalls: outcome.transcriptionCalls,
-      visionCalls: outcome.visionCalls,
-      points,
-      costEstimate: 0,
-    });
-    if (!bypassGroupPlan) {
-      await services.quota.recordLlmTokens(
-        context.chatId,
-        outcome.usage.inputTokens + outcome.usage.outputTokens,
-        quota.tokenReservation ?? 0,
-      );
-    }
-
     // record bot reply (repetition guard + feedback) + brain debug + memory usage
     const reply: import('../../brain/types.js').BotReplyRecord = {
       chatId: context.chatId,
       recipientHandle: person.userHandle,
-      text: finalText,
-      normalizedText: finalText.toLowerCase().replace(/\s+/g, ' ').trim(),
-      fingerprint: fingerprint(finalText),
+      telegramTopicId: context.threadId ?? null,
+      deliveries: journal.receipts,
+      text: deliveredText,
+      normalizedText: deliveredText.toLowerCase().replace(/\s+/g, ' ').trim(),
+      fingerprint: fingerprint(deliveredText),
       createdAt: new Date(),
       styleVariant: outcome.styleVariant,
       ...(outcome.plan.comedyStrategy ? { comedyStrategy: outcome.plan.comedyStrategy } : {}),
-      jokePremises: extractJokePremises(finalText),
+      jokePremises: extractJokePremises(deliveredText),
       ...(outcome.plan.socialSignal?.situation
         ? { socialSituation: outcome.plan.socialSignal.situation }
         : {}),
@@ -1674,6 +1186,7 @@ export async function handleMessage(
       await services.storage.brainDebug
         .record({
           chatId: context.chatId,
+          telegramTopicId: context.threadId ?? null,
           ...(context.messageId !== undefined ? { inputMessageId: context.messageId } : {}),
           createdAt: new Date(),
           scene: outcome.scene,
@@ -1697,7 +1210,7 @@ export async function handleMessage(
           candidates: outcome.candidates,
           ranked: outcome.ranked,
           repetitionChecks: outcome.repetitionChecks,
-          finalText,
+          finalText: deliveredText,
         })
         .catch((err) => log.debug({ err }, 'brain debug record failed'));
     }
@@ -1721,6 +1234,17 @@ export async function handleMessage(
     if (pendingNaturalOfferId) {
       await services.animeArchive.invalidateOffer(pendingNaturalOfferId).catch(() => undefined);
     }
+    if (startedSending || botMessageIds.length) {
+      log.error(
+        {
+          chatId: context.chatId,
+          receipts: botMessageIds.length,
+          error: err instanceof Error ? err.name : 'unknown',
+        },
+        'delivery or post-delivery operation failed, no replay',
+      );
+      return;
+    }
     log.error({ err }, 'reply generation failed');
     const localized = await localizeResponse(services, context.chatId, {
       text:
@@ -1734,291 +1258,6 @@ export async function handleMessage(
     if (imageProgressReporter) {
       await (imageProgressReporter as ImageProgressReporter).delete().catch(() => undefined);
     }
-  }
-}
-
-function sameUrl(left: string, right: string): boolean {
-  const a = mediaUrlKey(left);
-  const b = mediaUrlKey(right);
-  return a && b ? a === b : left === right;
-}
-
-async function handleAnimeArchiveInteraction(
-  ctx: GrammyContext,
-  person: Person,
-  context: ChatContext,
-  text: string,
-  input: {
-    services: Services;
-    archiveMatches: ReturnType<Services['animeArchive']['classifyText']>;
-    quotaBypass: boolean;
-  },
-): Promise<boolean> {
-  const { services } = input;
-  const decision = parseAnimeArchiveConfirmationDecision(text);
-  if (decision) {
-    const result = await services.animeArchive.confirmText({
-      text,
-      actorTelegramId: person.telegramId,
-      chatId: context.chatId,
-      threadId: context.threadId,
-      replyToMessageId: context.repliedToMessageId,
-      isAdmin: services.isAnimeArchiveAdmin(person, context),
-      quotaBypass: input.quotaBypass,
-      deferKick: true,
-      signal: AbortSignal.timeout(20_000),
-    });
-    // A casual "sì" with no pending prompt remains ordinary conversation.
-    if (result.status === 'rejected' && result.reason === 'not_found') return false;
-    try {
-      const consumedOffer =
-        result.status === 'cancelled'
-          ? result.offer
-          : result.status === 'queued'
-            ? result.offer
-            : undefined;
-      const confirmationMessageId = consumedOffer?.confirmationMessageId;
-      if (confirmationMessageId) {
-        // Keep the consumed prompt as a visible audit trail, exactly like a button confirmation.
-        // Only retire its keyboard so the same action cannot be clicked again.
-        await ctx.api
-          .editMessageReplyMarkup(context.chatId, confirmationMessageId, {
-            reply_markup: { inline_keyboard: [] },
-          })
-          .catch(() => undefined);
-      }
-      await sendArchiveResult(ctx, services, result);
-    } finally {
-      if (result.status === 'queued') {
-        services.animeArchive.kickWorker();
-      }
-    }
-    return true;
-  }
-
-  if (input.archiveMatches.length > 0) {
-    for (const match of input.archiveMatches) {
-      const result = await services.animeArchive.prepareUrl({
-        url: match.url,
-        chatId: context.chatId,
-        threadId: context.threadId,
-        replyToMessageId: context.messageId,
-        requesterTelegramId: person.telegramId,
-        isAdmin: services.isAnimeArchiveAdmin(person, context),
-        quotaBypass: input.quotaBypass,
-        signal: AbortSignal.timeout(20_000),
-      });
-      await sendArchiveResult(ctx, services, result);
-    }
-    return true;
-  }
-
-  return false;
-}
-
-async function sendArchiveResult(
-  ctx: GrammyContext,
-  services: Services,
-  result: AnimeArchivePreparationResult | AnimeArchiveConfirmationResult,
-): Promise<number[]> {
-  const response = archiveResultResponse(result);
-  if (result.status !== 'confirmation_required') {
-    const sent = await sendResponse(
-      ctx,
-      await localizeResponse(services, ctx.chat?.id ?? 0, response),
-    );
-    if (sent && result.status === 'search_results') {
-      await services.animeArchive
-        .attachSearchResultMessage(result.session.id, sent.message_id)
-        .catch((err) => log.warn({ err }, 'anime archive search result attach failed'));
-    }
-    const pendingCount =
-      result.status === 'queued'
-        ? result.job.episodes.filter((ep) => ep.status !== 'done').length
-        : 0;
-    const allCached =
-      result.status === 'queued' && (result.reusableCount ?? 0) >= pendingCount && pendingCount > 0;
-    if (ctx.chat?.id && result.status === 'queued' && !allCached) {
-      void services.quota
-        ?.getMediaQuotaStatus?.(ctx.chat.id)
-        ?.then((mediaQuota) => {
-          if (mediaQuota?.nearLimit) {
-            const quotaAlert = `⚠️ *Attenzione quota rehost:* Posso rehostare al massimo altri ${mediaQuota.remainingCount} video o ${mediaQuota.remainingMb}MB oggi, poi dovrai attendere domani per il reset della quota Telegram API.`;
-            void ctx.reply(quotaAlert, { parse_mode: 'Markdown' }).catch(() => undefined);
-          }
-        })
-        ?.catch(() => undefined);
-    }
-    return sent ? [sent.message_id] : [];
-  }
-
-  const previousMessageId = result.offer.confirmationMessageId;
-  let sent: Awaited<ReturnType<typeof sendResponse>>;
-  try {
-    sent = await sendResponse(ctx, await localizeResponse(services, ctx.chat?.id ?? 0, response));
-  } catch (error) {
-    if (previousMessageId === null) {
-      await services.animeArchive.invalidateOffer(result.offer.id).catch(() => undefined);
-    }
-    throw error;
-  }
-  if (!sent) {
-    if (previousMessageId === null) {
-      await services.animeArchive.invalidateOffer(result.offer.id).catch(() => undefined);
-    }
-    throw new Error('Anime archive confirmation prompt was not delivered');
-  }
-  const attachment = await services.animeArchive
-    .replaceConfirmationMessage(result.offer.id, sent.message_id)
-    .catch((err) => {
-      log.warn({ err }, 'anime archive confirmation message attach failed');
-      return null;
-    });
-  if (!attachment) {
-    await ctx.api.deleteMessage(ctx.chat?.id ?? 0, sent.message_id).catch(() => undefined);
-    if (previousMessageId === null) {
-      await services.animeArchive.invalidateOffer(result.offer.id).catch(() => undefined);
-    }
-    throw new Error('Anime archive confirmation prompt could not be attached');
-  }
-  if (attachment.replacedMessageId !== null && attachment.replacedMessageId !== sent.message_id) {
-    await ctx.api
-      .deleteMessage(ctx.chat?.id ?? 0, attachment.replacedMessageId)
-      .catch(() => undefined);
-  }
-  return [sent.message_id];
-}
-
-export function archiveResultResponse(
-  result: AnimeArchivePreparationResult | AnimeArchiveConfirmationResult,
-): CommandResponse {
-  if (result.status === 'search_results') {
-    const source = animeArchiveSourceLabel(result.session.source);
-    const exactEnough = result.results.some((item) => item.matchScore >= 0.88);
-    const intro = exactEnough
-      ? `Ho trovato questi titoli su ${source}:`
-      : `Non vedo un titolo che copra tutti i criteri alla lettera su ${source}; questi sono i più vicini trovati:`;
-    const rows = result.results.map((item, index) => {
-      const episodeCount = item.episodeCount ? ` · ${item.episodeCount} ep.` : '';
-      const status = item.status === 'unknown' ? '' : ` · ${item.status}`;
-      const genres = item.genres.length ? ` · ${item.genres.slice(0, 4).join(', ')}` : '';
-      return `${index + 1}. ${item.title}${episodeCount}${status}${genres}`;
-    });
-    return {
-      rawText: [
-        intro,
-        ...rows,
-        '',
-        'Ho tenuto i riferimenti canonici di questa ricerca: puoi dirmi direttamente “passami <titolo> ep 2” e userò questa shortlist invece di rifare una ricerca ambigua.',
-      ].join('\n'),
-      textFormat: 'plain',
-    };
-  }
-  if (result.status === 'queued') {
-    const source = animeArchiveSourceLabel(result.job.source);
-    const episode = result.job.episodes[0]?.number;
-    const target =
-      result.job.episodes.length === 1 && episode !== undefined
-        ? `${result.job.series.title} — episodio ${episode}`
-        : `${result.job.series.title} — ${result.job.episodes.length} episodi`;
-    const reusable = result.reusableCount ?? 0;
-    const pendingCount = result.job.episodes.filter((ep) => ep.status !== 'done').length;
-    const reuseNote =
-      reusable > 0 && pendingCount > 0
-        ? reusable >= pendingCount
-          ? '\n♻️ Già pronto su Telegram: lo invio subito senza riscaricare né consumare quota.'
-          : `\n♻️ ${reusable}/${pendingCount} episodi già pronti su Telegram senza riscaricare né consumare quota.`
-        : '';
-    return {
-      rawText:
-        result.created || result.changed
-          ? `Trovato su ${source}: ${target}.\n${
-              result.job.episodes.length === 1
-                ? 'Episodio in coda. Te lo mando qui appena è pronto.'
-                : 'Serie in coda, rigorosamente un episodio alla volta.'
-            }${reuseNote}`
-          : `Trovato su ${source}: ${target}.\nQuesta richiesta è già stata presa in carico.`,
-      textFormat: 'plain',
-    };
-  }
-  if (result.status === 'confirmation_required') {
-    const source = animeArchiveSourceLabel(result.series.source);
-    const availableCount = result.series.episodes.length;
-    const found = result.episode
-      ? `${result.series.title} — episodio ${result.episode.number}`
-      : `${result.series.title} — ${availableCount} ${availableCount === 1 ? 'episodio attualmente disponibile' : 'episodi attualmente disponibili'}`;
-    const reusable = result.reusableCount ?? 0;
-    const totalTarget = result.episode ? 1 : availableCount;
-    const reuseNote =
-      reusable > 0 && totalTarget > 0
-        ? totalTarget === 1
-          ? '\n♻️ Già presente su Telegram: se confermi lo condivido subito senza riscaricare né consumare quota.'
-          : reusable >= totalTarget
-            ? `\n♻️ Tutti i ${totalTarget} episodi sono già pronti su Telegram: verranno condivisi senza riscaricare né consumare quota.`
-            : `\n♻️ ${reusable}/${totalTarget} episodi sono già pronti su Telegram (senza riscaricare né consumare quota).`
-        : '';
-    return {
-      rawText: `Trovato su ${source}: ${found}.\n${
-        result.episode
-          ? 'Vuoi che te lo scarichi e rehosti qui?'
-          : `Vuoi accodare ${availableCount === 1 ? 'questo episodio' : `questi ${availableCount} episodi`} su Telegram?`
-      }${reuseNote}`,
-      textFormat: 'plain',
-      keyboard: result.keyboard,
-    };
-  }
-  if (result.status === 'cancelled') {
-    return { rawText: 'Va bene, richiesta annullata.', textFormat: 'plain' };
-  }
-  return {
-    rawText: archiveRejectText(
-      result.reason,
-      'candidates' in result ? result.candidates : undefined,
-    ),
-    textFormat: 'plain',
-  };
-}
-
-function archiveRejectText(
-  reason: AnimeArchiveServiceRejectReason,
-  candidates?: readonly AnimeArchiveAvailabilityCandidate[],
-): string {
-  switch (reason) {
-    case 'admin_required':
-      return 'L’archivio multiplo degli episodi disponibili può essere avviato solo da un vero amministratore.';
-    case 'bulk_disabled':
-      return 'L’archivio delle serie complete è disabilitato.';
-    case 'nsfw_disabled':
-      return 'Questa sorgente è bloccata dalla policy NSFW del media layer.';
-    case 'quota_denied':
-      return 'La quota media della chat è esaurita; riprova più tardi.';
-    case 'source_unavailable':
-    case 'no_episodes':
-      return 'La sorgente non espone episodi utilizzabili in questo momento.';
-    case 'not_found':
-      return 'Quell’episodio non è ancora disponibile su AnimeUnity o HentaiSaturn.';
-    case 'ambiguous': {
-      if (candidates && candidates.length > 0) {
-        const uniqueTitles = [...new Set(candidates.map((c) => c.result.title))].slice(0, 6);
-        return [
-          'Ho trovato più edizioni compatibili:',
-          ...uniqueTitles.map((title) => `• ${title}`),
-          '',
-          'Indica quale preferisci (es. "doppiata" o "sub") oppure specifica il titolo con più precisione.',
-        ].join('\n');
-      }
-      return 'Ho trovato più edizioni compatibili: indica il titolo o l’episodio con più precisione.';
-    }
-    case 'ambiguous_confirmation':
-      return 'Ci sono più conferme aperte: rispondi direttamente al messaggio giusto.';
-    case 'expired':
-      return 'Questa conferma è scaduta.';
-    case 'already_consumed':
-      return 'Questa conferma è già stata usata.';
-    case 'disabled':
-      return 'L’archivio anime non è disponibile in questo momento.';
-    default:
-      return 'Richiesta di archivio non valida per questo utente, chat o argomento.';
   }
 }
 

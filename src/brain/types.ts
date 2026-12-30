@@ -142,6 +142,7 @@ export type ProviderRequest =
   | 'image_generation'
   | 'video_generation'
   | 'translation'
+  | 'transcribe'
   | 'tts'
   | 'document_create'
   | 'data_analysis'
@@ -316,6 +317,8 @@ export interface RepetitionCheck {
 
 /** A persisted bot reply (for repetition guard + feedback). */
 export interface BotReplyRecord {
+  deliveries?: import('../domain/delivery.js').DeliveryReceipt[];
+  telegramTopicId?: number | null;
   _id?: string;
   chatId: number;
   /** Person the reply was aimed at, used for relationship-specific adaptation. */
@@ -338,6 +341,7 @@ export interface BotReplyRecord {
 }
 
 export interface BrainDebugTurn {
+  telegramTopicId?: number | null;
   chatId: number;
   inputMessageId?: number;
   createdAt: Date;

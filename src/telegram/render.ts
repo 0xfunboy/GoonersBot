@@ -70,6 +70,8 @@ export async function localizeResponse(
   if (response.imageSpoiler !== undefined) out.imageSpoiler = response.imageSpoiler;
   if (response.animationUrl !== undefined) out.animationUrl = response.animationUrl;
   if (response.animationBuffer !== undefined) out.animationBuffer = response.animationBuffer;
+  if (response.documentBuffer !== undefined) out.documentBuffer = response.documentBuffer;
+  if (response.documentFilename !== undefined) out.documentFilename = response.documentFilename;
   if (response.audioBuffer !== undefined) out.audioBuffer = response.audioBuffer;
   if (response.videoBuffer !== undefined) out.videoBuffer = response.videoBuffer;
   if (response.videoSpoiler !== undefined) out.videoSpoiler = response.videoSpoiler;
@@ -128,6 +130,14 @@ export async function sendResponse(
       .map((m) => m?.message_id)
       .filter((id): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0);
     if (sentIds.length > 0) {
+      if (response.onSentMessageIds) {
+        try {
+          await response.onSentMessageIds(sentIds);
+        } catch (cbErr) {
+          log.warn({ err: cbErr }, 'Board receipt was not stored, keeping the previous board');
+          return sentMessages[0];
+        }
+      }
       const sentSet = new Set(sentIds);
       const chatId = ctx.chat?.id;
       if (
@@ -148,11 +158,6 @@ export async function sendResponse(
           );
         }
       }
-      if (response.onSentMessageIds) {
-        await Promise.resolve(response.onSentMessageIds(sentIds)).catch((cbErr) =>
-          log.warn({ err: cbErr }, 'onSentMessageIds callback failed'),
-        );
-      }
     }
     return sentMessages[0];
   };
@@ -160,9 +165,10 @@ export async function sendResponse(
   const sendOverflowText = async (): Promise<void> => {
     if (!rendered || captionRendered) return;
     if ((plainText?.length ?? 0) <= 3_900) {
-      const sent = await ctx
-        .reply(rendered.text, formattedOpts)
-        .catch(() => ctx.reply(plainText ?? response.text ?? '', replyOpts));
+      const sent = await ctx.reply(rendered.text, formattedOpts).catch((err) => {
+        if (!isTelegramEntityParseError(err)) throw err;
+        return ctx.reply(plainText ?? response.text ?? '', replyOpts);
+      });
       if (sent) sentMessages.push(sent);
       return;
     }
@@ -173,6 +179,21 @@ export async function sendResponse(
   };
 
   try {
+    if (response.documentBuffer) {
+      const sent = await ctx.replyWithDocument(
+        new InputFile(response.documentBuffer, response.documentFilename ?? 'document.txt'),
+        {
+          ...replyOpts,
+          ...(captionRendered
+            ? { caption: captionRendered.text, parse_mode: captionRendered.parseMode }
+            : {}),
+          ...(reply_markup ? { reply_markup } : {}),
+        },
+      );
+      if (sent) sentMessages.push(sent);
+      await sendOverflowText();
+      return await finalizeSent();
+    }
     if (response.audioBuffer) {
       const sendVoice = (formatted: boolean) =>
         ctx.replyWithVoice(new InputFile(response.audioBuffer!), {
@@ -264,9 +285,11 @@ export async function sendResponse(
             parse_mode: chunk.parseMode,
             ...(index === 0 && reply_markup ? { reply_markup } : {}),
           };
-          const sent = await ctx
-            .reply(chunk.text, options)
-            .catch(() => ctx.reply(telegramPlainText(sourceChunk, chunkFormat)));
+          const sent = await ctx.reply(chunk.text, options).catch((err) => {
+            if (!isTelegramEntityParseError(err) && !isTelegramReplyTargetMissingError(err))
+              throw err;
+            return ctx.reply(telegramPlainText(sourceChunk, chunkFormat));
+          });
           if (sent) sentMessages.push(sent);
         }
         return await finalizeSent();
@@ -280,7 +303,20 @@ export async function sendResponse(
     }
   } catch (err) {
     log.error({ err }, 'failed to send response');
-    if (response.text) {
+    if (response.documentBuffer) {
+      // A caption alone cannot substitute for a rejected or uncertain file delivery.
+      return undefined;
+    }
+    if (sentMessages.length) return finalizeSent();
+    if (
+      response.text &&
+      (response.imageBuffer ||
+        response.imageUrl ||
+        response.videoBuffer ||
+        response.audioBuffer ||
+        isTelegramEntityParseError(err) ||
+        isTelegramReplyTargetMissingError(err))
+    ) {
       try {
         // Telegram can delete the triggering message while generation is in flight. The prepared
         // response is still valid; retry it as a normal chat message instead of converting a stale
@@ -321,7 +357,7 @@ async function sendMediaWithCaptionFallback(
   }
 }
 
-function isTelegramEntityParseError(error: unknown): boolean {
+export function isTelegramEntityParseError(error: unknown): boolean {
   const detail =
     error instanceof Error
       ? error.message

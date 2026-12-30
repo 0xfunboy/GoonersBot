@@ -11,6 +11,10 @@ export type NsfwMode = 'off' | 'base' | 'smart';
 export type TelegramMembershipStatus = 'member' | 'administrator' | 'left' | 'kicked';
 
 export interface ChatDoc {
+  quietHours?: { start: string; end: string } | null;
+  newsPreferred?: string[];
+  newsExcluded?: string[];
+  topicReplyLimits?: Record<string, number>;
   chatId: number;
   chatName?: string;
   language: string;
@@ -56,6 +60,7 @@ export interface ChatMembershipEventDoc {
 }
 
 export interface ChatQuotaDoc {
+  reservations?: Record<string, { kind: 'media' | 'tokens'; amount: number; dayKey: string }>;
   chatId: number;
   plan: import('../quota/plans.js').QuotaPlanId;
   /** Optimistic-concurrency version; every quota mutation must increment it. */
@@ -121,6 +126,7 @@ export interface BotAdminDoc {
 }
 
 export interface ModeDoc {
+  previousModeId?: string | null;
   chatId: number;
   name: string;
   description: string;
@@ -148,6 +154,9 @@ export interface FactDoc {
 }
 
 export interface MessageDoc {
+  /** Absence denotes legacy cursor-based rows. New messages own their projection receipts. */
+  pendingProjections?: ('lore' | 'social')[];
+  consentRevision?: number;
   telegramTopicId?: number | null;
   chatId: number;
   messageId?: number | null;
@@ -174,6 +183,7 @@ export type ConversationEntityType =
   | 'object';
 
 export interface ConversationEntityDoc {
+  telegramTopicId?: number | null;
   chatId: number;
   entityId: string;
   type: ConversationEntityType;
@@ -185,6 +195,7 @@ export interface ConversationEntityDoc {
   sourceMessageIds: number[];
   threadIds: string[];
   embedding?: number[];
+  embeddingSpace?: import('../rag/types.js').EmbeddingSpace;
   confidence: number;
   createdAt: Date;
   updatedAt: Date;
@@ -192,6 +203,7 @@ export interface ConversationEntityDoc {
 }
 
 export interface ConversationThreadDoc {
+  telegramTopicId?: number | null;
   chatId: number;
   threadId: string;
   title: string;
@@ -205,6 +217,7 @@ export interface ConversationThreadDoc {
   lastMessageId?: number | null;
   lastSpeakerHandle: string;
   embedding?: number[];
+  embeddingSpace?: import('../rag/types.js').EmbeddingSpace;
   confidence: number;
   status: 'active' | 'stale' | 'closed';
   createdAt: Date;
@@ -229,6 +242,8 @@ export interface UsageDoc {
 }
 
 export interface UsageEventDoc {
+  modelAttempts?: import('../providers/llm/requestContext.js').ModelAttempt[];
+  audioSeconds?: number;
   handle: string;
   chatId: number;
   provider: string;
@@ -275,6 +290,10 @@ export interface MediaDoc {
 
 /** A reserved autonomous post. The unique key makes duplicate sends impossible per chat. */
 export interface AutopostHistoryDoc {
+  ticket?: string;
+  state?: 'reserved' | 'uncertain' | 'sent';
+  expiresAt?: Date;
+  messageId?: number;
   chatId: number;
   kind: 'news' | 'image';
   dedupeKey: string;
@@ -333,6 +352,8 @@ export interface UpdateInboxDoc {
 export type EmailDirection = 'inbound' | 'outbound';
 
 export interface EmailMessageDoc {
+  ownerTelegramId?: number;
+  auditClaimedAt?: Date | null;
   direction: EmailDirection;
   messageId: string;
   imapUid?: number | undefined;

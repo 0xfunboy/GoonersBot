@@ -53,6 +53,7 @@ export class ToolOrchestrator {
   }
 
   async execute(candidate: unknown, options: ExecutePlanOptions): Promise<AgentExecutionReport> {
+    options.signal?.throwIfAborted();
     const startedAt = new Date();
     const started = Date.now();
     const plan = validateActionPlan(candidate, this.definitions);
@@ -69,6 +70,7 @@ export class ToolOrchestrator {
 
     for (const layer of actionLayers(plan.actions)) {
       for (let offset = 0; offset < layer.length; offset += this.maxConcurrency) {
+        options.signal?.throwIfAborted();
         const batch = layer.slice(offset, offset + this.maxConcurrency);
         const settled = await Promise.allSettled(
           batch.map(
@@ -160,6 +162,8 @@ export class ToolOrchestrator {
 
     try {
       const boundAction = bindDependencyInputs(action, dependencyOutputs);
+      // A synchronous sibling can cancel this batch before its next handler starts.
+      controller.signal.throwIfAborted();
       const handlerPromise = handler({
         request: options.request,
         action: boundAction,
@@ -190,7 +194,9 @@ export class ToolOrchestrator {
         }
         if (
           settledAfterAbort.state === 'rejected' &&
-          settledAfterAbort.error instanceof TaskRetryableError
+          (settledAfterAbort.error instanceof TaskRetryableError ||
+            settledAfterAbort.error instanceof TaskAuthorityError ||
+            settledAfterAbort.error instanceof TaskEffectUnknownError)
         )
           throw settledAfterAbort.error;
         const reason =

@@ -9,8 +9,11 @@ import {
   loreCommand,
   forgetCommand,
 } from './facts.js';
+import { sessionCommand } from './session.js';
 import { brainCommand, debuglastCommand } from './debug.js';
-import { voiceCommand } from './voice.js';
+import { projectCommand } from './project.js';
+import { workCommand } from './work.js';
+import { voiceCommand, transcribeCommand } from './voice.js';
 import { playCommand, singCommand } from './music.js';
 import { translateCommand } from './translate.js';
 import {
@@ -20,6 +23,9 @@ import {
   imageautopostCommand,
   linkmediaCommand,
 } from './toggles.js';
+import { dashboardCommand } from './dashboard.js';
+import { agendaCommand } from './agenda.js';
+import { mailCommand } from './mail.js';
 import { newsCommand } from './news.js';
 import { drawCommand, imageCommand } from './image.js';
 import { videoCommand } from './video.js';
@@ -56,6 +62,7 @@ export const commandHandlers: CommandSpec[] = [
   factsCommand,
   clearfactsCommand,
   loreCommand,
+  sessionCommand,
   hallOfFameCommand,
   forgetCommand,
   conversationtrackerCommand,
@@ -63,6 +70,9 @@ export const commandHandlers: CommandSpec[] = [
   autopostCommand,
   imageautopostCommand,
   linkmediaCommand,
+  dashboardCommand,
+  agendaCommand,
+  mailCommand,
   newsCommand,
   imageCommand,
   drawCommand,
@@ -74,6 +84,9 @@ export const commandHandlers: CommandSpec[] = [
   languageCommand,
   tosCommand,
   voiceCommand,
+  transcribeCommand,
+  workCommand,
+  projectCommand,
   playCommand,
   singCommand,
   translateCommand,

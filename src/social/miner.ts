@@ -1,3 +1,4 @@
+import { authoredText } from '../utils/authoredText.js';
 import type { LLMProvider } from '../providers/llm/types.js';
 import type { StoredMessage } from '../storage/repositories/messages.js';
 import { childLogger } from '../utils/logger.js';
@@ -43,13 +44,7 @@ export const SOCIAL_MINING_SCHEMA_HINT = [
 function authoredSocialText(raw: string | null | undefined): string {
   const text = raw ?? '';
   if (!text) return '';
-  const markers = ['[transcript of the replied audio/video]:', '[media context]:'];
-  let cut = text.length;
-  for (const marker of markers) {
-    const index = text.indexOf(marker);
-    if (index >= 0) cut = Math.min(cut, index);
-  }
-  return text.slice(0, cut).trim();
+  return authoredText(text);
 }
 
 function renderTranscript(messages: StoredMessage[]): string {
@@ -238,7 +233,7 @@ function deterministicDeclarations(messages: StoredMessage[]): SocialObservation
   const seen = new Set<string>();
   for (const message of messages) {
     if (message.isBot || message.messageId == null || !message.message.messageText) continue;
-    const text = message.message.messageText;
+    const text = authoredText(message.message.messageText);
     for (const pattern of DECLARATION_PATTERNS) {
       const expression = new RegExp(pattern.expression.source, pattern.expression.flags);
       for (const match of text.matchAll(expression)) {

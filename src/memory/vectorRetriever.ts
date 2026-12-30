@@ -1,6 +1,6 @@
 import type { SceneAnalysis } from '../brain/types.js';
 import type { Embedder } from '../rag/embedder.js';
-import { cosineSimilarity } from '../rag/types.js';
+import { compatibleCosine } from '../rag/types.js';
 import type { Storage } from '../storage/index.js';
 import { jaccard } from './memoryDeduper.js';
 import type { MemoryItem, RetrievedMemory } from './types.js';
@@ -44,9 +44,7 @@ export class VectorMemoryRetriever {
     if (all.length === 0) return [];
 
     const queryText = buildQueryText(input);
-    const queryVec = this.embedder.enabled
-      ? ((await this.embedder.embed([queryText]))[0] ?? [])
-      : [];
+    const query = this.embedder.enabled ? await this.embedder.embedBatch?.([queryText]) : undefined;
     const now = Date.now();
     const itemCdMs = this.cfg.itemCooldownMinutes * 60 * 1000;
     const subjectCdMs = this.cfg.subjectCooldownMinutes * 60 * 1000;
@@ -92,12 +90,8 @@ export class VectorMemoryRetriever {
         reasons.push('subject active');
       }
 
-      const cosine =
-        queryVec.length === this.cfg.embeddingDim &&
-        item.embedding?.length === this.cfg.embeddingDim
-          ? cosineSimilarity(queryVec, item.embedding)
-          : 0;
-      if (cosine >= this.cfg.minScore) {
+      const cosine = compatibleCosine(query, item, this.cfg.embeddingDim);
+      if (cosine !== null && cosine >= this.cfg.minScore) {
         score += cosine * 0.4;
         reasons.push(`cos ${cosine.toFixed(2)}`);
       } else {
@@ -120,7 +114,7 @@ export class VectorMemoryRetriever {
       scored.push({
         item,
         relevance: Math.max(0, Math.min(1, score)),
-        cosineScore: cosine,
+        cosineScore: cosine ?? 0,
         reason: reasons.join(', ') || 'baseline salience',
         allowedToUseExplicitly: false,
       });

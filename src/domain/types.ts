@@ -16,6 +16,8 @@ export interface Person {
 
 /** The chat context an interaction happens in. */
 export interface ChatContext {
+  /** A verified actor preference for this chat and forum topic only. */
+  withoutHistory?: boolean;
   chatId: number;
   chatName?: string | undefined;
   threadId?: number | undefined;
@@ -55,10 +57,40 @@ export interface MessageAttachment {
   source: 'current' | 'reply';
 }
 
+/** The sender identifies the source message, never an inferred speaker identity. */
+export interface SpeechSegment {
+  source: 'current' | 'reply';
+  text: string;
+  startMs?: number;
+  endMs?: number;
+  messageId?: number;
+  speakerTelegramId?: number;
+}
+
+export interface SpeechResult {
+  status: 'ok' | 'no_speech' | 'uncertain' | 'unsupported' | 'timeout' | 'cancelled' | 'failed';
+  source: SpeechSegment['source'];
+  language?: string;
+  text: string;
+  segments: SpeechSegment[];
+  durationMs?: number;
+  attempts: number;
+  providerCalls?: number;
+  provider?: 'local' | 'remote';
+  cause?: string;
+}
+
 /** A raw incoming message with optional media buffers (downloaded only when relevant). */
 export interface IncomingMessage {
   messageText: string;
   timestamp: Date;
+  /** Speech is transient evidence, never interpolated into typed instructions. */
+  speechSegments?: SpeechSegment[];
+  speechResults?: SpeechResult[];
+  currentMediaTooLarge?: boolean;
+  repliedMediaTooLarge?: boolean;
+  currentMediaForwarded?: boolean;
+  repliedMediaForwarded?: boolean;
   /** Platform-declared current media kind, retained even if the file could not be downloaded. */
   currentMediaKind?:
     | 'photo'
@@ -163,6 +195,7 @@ export interface VideoSendMeta {
  * CommandResponse/LocalizedCommandResponse split.
  */
 export interface CommandResponse {
+  newsDelivery?: import('../services/autonomousPoster.js').PostDelivery;
   /** translation key to localize */
   text?: string | undefined;
   /** interpolation vars for the translation key */
@@ -184,6 +217,8 @@ export interface CommandResponse {
   imageSpoiler?: boolean | undefined;
   /** audio (TTS) to send */
   audioBuffer?: Buffer | undefined;
+  documentBuffer?: Buffer;
+  documentFilename?: string;
   /** generated video to send inline (must already be +faststart: see prepareVideoForTelegram) */
   videoBuffer?: Buffer | undefined;
   videoSpoiler?: boolean | undefined;
@@ -211,12 +246,15 @@ export interface CommandResponse {
   usage?: {
     imageCalls?: number;
     transcriptionCalls?: number;
+    audioSeconds?: number;
     visionCalls?: number;
   };
 }
 
 /** A localized, render-ready response. */
 export interface LocalizedResponse {
+  documentBuffer?: Buffer;
+  documentFilename?: string;
   text?: string | undefined;
   textFormat?: ResponseTextFormat | undefined;
   imageUrl?: string | undefined;

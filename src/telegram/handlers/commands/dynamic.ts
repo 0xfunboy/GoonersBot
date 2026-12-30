@@ -1,6 +1,11 @@
+import { actorKey } from '../../../utils/handles.js';
 import type { CapabilityExecution } from '../../../capabilities/types.js';
 import type { ChatContext, Person } from '../../../domain/types.js';
-import { runWithGroupPlan } from '../../../providers/llm/requestContext.js';
+import {
+  runWithGroupPlan,
+  currentLlmUsage,
+  currentModelAttempts,
+} from '../../../providers/llm/requestContext.js';
 import type { Services } from '../../../services/index.js';
 import type { QuotaDenyReason } from '../../../services/groupQuota.js';
 
@@ -38,8 +43,13 @@ export async function executeDynamicCapabilityTurn(params: {
   const { services, person, context } = params;
   if (!services.capabilities.hasCommand(params.command)) return { status: 'not_found' };
 
-  if (!(await services.usage.isUnderLimit(person.userHandle, params.input, false, false))) {
-    return { status: 'usage_denied', limit: await services.usage.getLimit(person.userHandle) };
+  if (
+    !(await services.usage.isUnderLimit(actorKey(person.telegramId), params.input, false, false))
+  ) {
+    return {
+      status: 'usage_denied',
+      limit: await services.usage.getLimit(actorKey(person.telegramId)),
+    };
   }
 
   const bypassGroupPlan = services.bypassesGroupPlan(person, context);
@@ -62,39 +72,55 @@ export async function executeDynamicCapabilityTurn(params: {
   let actualTokens = 0;
   try {
     const plan = await services.planForTurn(person, context);
-    const execution = await runWithGroupPlan(plan.id, () =>
-      services.capabilities.executeCommand({
-        command: params.command,
-        input: params.input,
-        language: params.language,
-        ...(bypassGroupPlan ? {} : { chatId: context.chatId }),
-        ...(services.modelForPlan(plan) ? { model: services.modelForPlan(plan) } : {}),
-      }),
+    return await runWithGroupPlan<DynamicCapabilityTurnResult>(
+      plan.id,
+      async () => {
+        let execution: CapabilityExecution | null | undefined;
+        try {
+          execution = await services.capabilities.executeCommand({
+            command: params.command,
+            input: params.input,
+            language: params.language,
+            ...(bypassGroupPlan ? {} : { chatId: context.chatId }),
+            ...(services.modelForPlan(plan) ? { model: services.modelForPlan(plan) } : {}),
+          });
+          if (!execution) return { status: 'not_found' };
+          return { status: 'completed', execution };
+        } finally {
+          const metered = currentLlmUsage();
+          const usage = metered?.calls ? metered : execution?.usage;
+          const modelAttempts = currentModelAttempts();
+          if (usage || modelAttempts.length) {
+            const inputTokens = usage?.inputTokens ?? 0;
+            const outputTokens = usage?.outputTokens ?? 0;
+            actualTokens = inputTokens + outputTokens;
+            await services.usage.record({
+              ...(modelAttempts.length ? { modelAttempts } : {}),
+              handle: actorKey(person.telegramId),
+              chatId: context.chatId,
+              provider: services.llm.name,
+              model: execution?.model ?? null,
+              inputTokens,
+              outputTokens,
+              estimatedTokens: usage?.estimated ? actualTokens : 0,
+              imageCalls: 0,
+              transcriptionCalls: 0,
+              visionCalls: 0,
+              points: actualTokens,
+              costEstimate: 0,
+            });
+          }
+        }
+      },
+      { chatId: context.chatId },
     );
-    if (!execution) return { status: 'not_found' };
-
-    actualTokens = execution.usage.inputTokens + execution.usage.outputTokens;
-    await services.usage.record({
-      handle: person.userHandle,
-      chatId: context.chatId,
-      provider: services.llm.name,
-      model: execution.model,
-      inputTokens: execution.usage.inputTokens,
-      outputTokens: execution.usage.outputTokens,
-      estimatedTokens: execution.usage.estimated ? actualTokens : 0,
-      imageCalls: 0,
-      transcriptionCalls: 0,
-      visionCalls: 0,
-      points: actualTokens,
-      costEstimate: 0,
-    });
-    return { status: 'completed', execution };
   } finally {
     if (!bypassGroupPlan) {
       await services.quota.recordLlmTokens(
         context.chatId,
         actualTokens,
         admission.tokenReservation ?? 0,
+        ...(admission.reservationId ? [admission.reservationId] : []),
       );
     }
   }

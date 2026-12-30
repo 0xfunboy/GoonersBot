@@ -1,0 +1,64 @@
+# Gooneuro · Candidato per la verifica in ambiente isolato
+
+Revisione di partenza `ed01b60`. Lavoro locale del 29–30 dicembre 2026. Consultare il [piano completo](PIANO_GOONEURO.md), il [registro di esecuzione](AVANZAMENTO_GOONEURO.md) e il [catalogo dei comandi](COMMANDS.md). La versione in esercizio resta invariata. Il pacchetto contiene i sorgenti, gli strumenti, le prove e la compilazione. Occorrono dipendenze, servizi locali, modelli e configurazione separati.
+
+## Percorsi da provare in Telegram
+
+| Obiettivo | Azione | Risultato atteso |
+|---|---|---|
+| Verificare l'installazione | `/pannello`, `/models`, `/quota` | Stato di voce e pubblicazione, strumenti assenti, opzioni attive, contatori. Le statistiche operative del gruppo sono riservate agli amministratori. |
+| Trascrivere | Rispondere a un proprio vocale, audio o video con `/trascrivi`, `/stt it`, `/trascrivi it srt`, `/stt 02:15` | Trascrizione locale con indicazione della lingua o dell'incertezza. Il limite di ingresso è 20 MiB. TXT, SRT e VTT usano i dati reali del motore. Un intervallo senza segnale o tempi assenti non produce indicazioni inventate. |
+| Recuperare la voce | Dare il comando su un audio di oltre 30 s, interrompere il processo di prova e riprendere | La coda locale conserva temporaneamente riferimento, versione del consenso, avanzamento e segmenti. I lavori scadono dopo un'ora. Il pulsante di annullamento riguarda quel lavoro. La versione delle impostazioni vocali deve combaciare. |
+| Controllare i lavori | `/lavori` oppure rispondere alla ricevuta corretta con un comando esplicito | Azioni consentite per quel lavoro Companion. Un esito dubbio richiede verifica. La conferma di un allegato non implica la consegna degli altri. Un lavoro vocale lungo usa il proprio messaggio di avanzamento. |
+| Verificare la memoria | `/facts`, `/forget ID`, `/sessione privata`, `/sessione stato`, `/sessione normale` | Isolamento per autore, chat e topic. La sessione senza storico limita l'uso al testo diretto. Il modello riceve ancora il turno corrente e Telegram conserva i messaggi. Restano preferenza, ricevute tecniche e contatori. |
+| Lavorare su documenti | Richiedere la pagina di un PDF, indicare espressamente OCR per una scansione, sommare una colonna CSV con virgole decimali | Metodo di estrazione, riferimenti e avvisi sui limiti. L'OCR richiede strumenti locali. Il controllo dei riferimenti di pagina non certifica la correttezza semantica di ogni frase. |
+| Personalizzare | `/mode preview`, `/mode undo`, `/mode length 450` oppure `/mode length auto` | Anteprima, ritorno alla modalità precedente e preferenza di lunghezza per topic. La preferenza non accorcia allegati, risultati strutturati o citazioni necessarie. |
+| Giocare in gruppo | `/p nuova --coop --auto`, `/p entra`, `/p squadra`. Anche `/c` e opzioni `--facile`, `--standard`, `--difficile` | La squadra richiede adesione. Stato e punteggio sono registrati nella stessa operazione. La difficoltà automatica osserva fino a tre round dello stesso topic. |
+| Organizzare | `/progetto crea Viaggio`, rispondere a un messaggio con `/progetto aggiungi file 7g`, quindi `/progetto lista` | Un progetto personale per chat e topic, fino a 50 riferimenti. Nessuna copia dei file. I messaggi di gruppo sono visibili ai partecipanti. Vedere [PROGETTI.md](PROGETTI.md). |
+| Pianificare | In privato, `/agenda`, `/agenda vedi ID`, `/agenda ics ID VERSIONE` e `/agenda annulla ID VERSIONE` | Controllo di titolarità e versione. Il file iCalendar rappresenta la prossima occorrenza. La revoca nel bot non rimuove un file già importato. |
+| Gestire le notizie | `/news anteprima`, `/news novità`, `/autopost stato`, `/autopost orari 23:00 08:00` | Fascia silenziosa automatica in ora di Roma, preferenze, esclusioni e prenotazione prima dell'invio. L'anteprima non consuma l'articolo. Il riepilogo legge solo post confermati nello stesso topic, cinque per pagina. Il cursore personale avanza a consegna confermata, scade dopo 24 ore e si azzera al riavvio. Le ricevute storiche incomplete sono escluse. |
+| Consultare la posta | Solo con casella di prova abilitata. Usare `/posta elenco`, `/posta cerca testo`, `/posta leggi ID` e `/posta bozza indirizzo \| oggetto \| testo` | Accesso privato del titolare. La bozza dura dieci minuti. `/posta conferma ID` può avviare un invio, `/posta annulla ID` la elimina. Il testo inviato a /posta evita la classificazione generativa. Una richiesta in linguaggio naturale può raggiungere Cortex. |
+
+## Verifiche ripetibili
+
+Usare Node 24.18.0, pnpm 9.15.0, dipendenze del lockfile, Linux e un eseguibile mongod locale. Eseguire i comandi dalla radice di un checkout di prova. Per una nuova installazione preparare prima le dipendenze con `pnpm install --frozen-lockfile`. Lo script crea una copia privata con una home vuota e le sole variabili necessarie. Esclude .env, dati, modelli, log, directory di lavoro e build in uso. I database temporanei usano indirizzi di loopback e vengono distrutti. Evitare valutazioni vocali concorrenti perché le prove di capacità dei processi usano lo stesso coordinatore dell'host.
+
+```bash
+export GOONEURO_TEST_MONGOD=/percorso/assoluto/mongod
+pnpm verify:release
+# Per produrre anche l'archivio, usare una directory privata di destinazione vuota
+pnpm verify:release --package /percorso/di/uscita
+```
+
+La sequenza compila, controlla tipi del prodotto e degli strumenti, applica ESLint ai percorsi configurati, verifica formattazione e documentazione, esegue Vitest, le prove Mongo di Companion, il riavvio del processo tramite Telegram simulato, il ripristino, il carico accelerato, le 31 sonde originali e la valutazione semantica offline. La build isolata è effimera se si omette `--package`. Il comando `pnpm build` da solo scrive su dist nella directory corrente.
+
+### Qualità e prestazioni
+
+- L'esecuzione di `pnpm evaluate:cortex` senza parametri valuta esclusivamente il ripiego deterministico. Verifica gli effetti vietati e stampa l'accuratezza. Per una comparazione con decisioni indipendenti usare `node --import tsx scripts/evaluate-cortex.ts --inputs` e, dopo la raccolta autorizzata, `pnpm evaluate:cortex candidato.json riferimento.json`. Ogni file è un oggetto con chiavi ID e valori nello schema delle decisioni Cortex. Con il candidato, il comando fallisce sotto il 95% sui casi univoci, per violazioni e per cali di oltre due punti per famiglia. Esaminare a mano i casi poco rappresentati e validare le etichette prima del pilota.
+- `pnpm verify:load` avanza un orologio virtuale per 1.440 minuti. `pnpm verify:load --realtime` distribuisce gli stessi stimoli nell'arco di una giornata. Il test copre esecutore, quote e ricevute simulate. Non misura il tempo di risposta di Telegram o dei modelli. Per il rilascio serve anche un ambiente dedicato con carico misto reale.
+- `pnpm verify:restore` ricostruisce quattro collezioni sintetiche in un secondo database. Il registro post-copia riproduce revoche e ricevute. Un messaggio successivo alla copia ed esterno al registro va deliberatamente perso. Per la produzione definire il registro durevole esterno, provare un backup completo autorizzato e misurare perdita e durata reali.
+- Per riprodurre le 100 clip sintetiche servono libespeak-ng, FFmpeg e il motore locale con i pesi. In un checkout di prova senza .env eseguire `python3 scripts/synthetic-speech.py /tmp/corpus-nuovo` con directory ancora inesistente e poi `pnpm evaluate:speech /tmp/corpus-nuovo vendor/models/ggml-base.bin auto`. Un manifest autorizzato contiene righe con file, language, text, split (dev o holdout), name e hour opzionali. Per la comparazione italiana filtrare le righe con language uguale a it e split uguale a holdout in una copia, poi eseguire con lingua auto e it. Il punteggio confronta letteralmente parole e numeri. Il riconoscimento di una cifra e della stessa ora scritta in lettere può differire. Nessun identificativo personale deve entrare nei report distribuiti.
+
+### Confrontare due fasi del pilota
+
+Con `pnpm evaluate:pilot campione.json` si confrontano due finestre già anonimizzate. Il file va preparato localmente senza testo, token di accesso, nomi né identificatori. Il formato è definito in `scripts/evaluate-pilot.ts`. Un esempio minimo di struttura segue. Una singola riga illustra il formato e non basta a superare il controllo.
+
+```json
+{
+  "reference": {"hours": 24, "turns": [{"kind":"work","outcome":"complete","firstUsefulMs":850,"premiumAttempts":2,"tokens":220,"audioSeconds":0,"bytes":8400,"incident":"none"}]},
+  "candidate": {"hours": 24, "turns": [{"kind":"work","outcome":"complete","firstUsefulMs":780,"premiumAttempts":1,"tokens":170,"audioSeconds":0,"bytes":8400,"incident":"none"}]},
+  "blindPairs": [{"usefulness":"tie","naturalness":"candidate","brevity":"reference","repetition":"tie"}]
+}
+```
+
+Per ciascun turno contare tutti i tentativi, inclusi riparazioni ed errori. Riconciliare i tentativi interni del gateway con le sue ricevute. Il denominatore dei costi è il numero di richieste concluse. Le reazioni sociali e il silenzio intenzionale sono separati. Indicare `null` per il tempo mancante. Per i dialoghi assegnare alle alternative A e B un ordine casuale prima di mostrarle al valutatore, quindi ricondurre le preferenze ai valori candidate, reference o tie. Per repetition conta la risposta che si ripete meno. Il report evidenzia cali di completamento, campioni insufficienti, preferenze peggiori, incidenti e variazioni di latenza per classe. La riduzione premium è sperimentale. Anche un confronto favorevole richiede verifica dei casi individuali, rappresentatività del campione e la prova separata di Cortex.
+
+## Attivazione controllata
+
+1. **Identità prima dell'avvio.** Seguire [IDENTITA_GOONEURO.md](IDENTITA_GOONEURO.md). Impostare e verificare `ADMIN_TELEGRAM_IDS`, `ALLOWED_TELEGRAM_IDS`, eventuali ban e concessioni. I vecchi nomi utente non concedono privilegi. In caso di ambiguità richiedere un nuovo consenso. Fare una prova sulla copia, misurare i conteggi e conservare revoche e ricevute più recenti del backup.
+2. **Ambiente separato.** Preparare una versione in una directory distinta e fermare il vecchio ingresso prima di spostare il polling sullo stesso bot. Separare token, approvazioni, database e archivio degli artefatti di prova. Controllare FFmpeg, Whisper, pesi e permessi delle directory. Tenere `EMAIL_ENABLED=false`. Impostare `LEGACY_MAINTENANCE_ENABLED=false` e `MEMORY_MINING_ENABLED=false` fino a verifica dei dati storici. Controllare anche scheduler e posting preesistenti.
+3. **Perimetro del pilota.** `ROLLOUT_CHAT_IDS` limita le chat idonee ai percorsi controllati. `ROLLOUT_SPEECH_PERCENT`, `ROLLOUT_CORTEX_PERCENT`, `ROLLOUT_MINING_PERCENT` e `ROLLOUT_BACKGROUND_PERCENT` usano coorti stabili. Zero chiude il relativo percorso. Il valore predefinito 100 e la lista vuota non introducono restrizioni aggiuntive, quindi impostarli esplicitamente prima del pilota. Restano necessari i normali controlli su chat, identità, disponibilità e consenso. Il flag di background limita l'ammissione alle operazioni Companion coinvolte, senza annullare lavori già in corso o disattivare ogni scheduler.
+4. **Voce.** Abilitare `STT_ENABLED=true` solo con binari verificati. `STT_TRANSCRIBE_ALL` è dismesso. La lingua predefinita è automatica. Il passaggio remoto richiede modello configurato e `/trascrivi remoto` su un vocale originale del titolare in privato. Verificare le trascrizioni prima di qualsiasi azione con effetti esterni. Trattare nomi, importi e orari come dati da confermare.
+5. **Posta.** Per una prova indipendente usare un account dedicato, `EMAIL_OWNER_TELEGRAM_ID` e un eventuale `EMAIL_AUDIT_CHAT_ID` coincidente. Provare inizialmente con sola lettura IMAP. Verificare revoca, destinatario, audit, rifiuto certo e perdita della risposta SMTP prima di abilitare l'invio. Le ricevute incerte vanno riconciliate manualmente. La revoca disabilita i nuovi accessi e cancella le bozze attive. I record storici della casella e le copie già consegnate richiedono una politica di conservazione separata.
+6. **Espansione.** Gruppo tecnico consenziente, poi 5%, 25% e 100% degli idonei. Per ogni fase attendere almeno 24 ore e 100 turni osservabili. Usare i criteri del piano per costi, accuratezza, qualità, latenza e personalità. Un accesso fuori ambito, un effetto indesiderato, un doppio invio o una perdita di revoche interrompono il percorso coinvolto.
+7. **Rientro.** Bloccare le nuove ammissioni, terminare o isolare quelle in corso, preservare ricevute e revoche e riconciliare gli stati incerti. Riattivare solo un pacchetto compatibile con i controlli per ID e le ricevute attuali. Non rimettere in servizio i privilegi per alias. Evitare il ripristino integrale dei dati per un errore applicativo. Verificare su copia un comando informativo, un diniego, una ricevuta già usata e le quote prima di riaprire.

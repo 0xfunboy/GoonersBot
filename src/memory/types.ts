@@ -83,6 +83,7 @@ export interface MemoryItem {
   negativeFeedbackCount: number;
 
   embedding?: number[];
+  embeddingSpace?: import('../rag/types.js').EmbeddingSpace;
   tags: string[];
 
   /** Monotonic revision for facts/preferences that evolve instead of becoming duplicates. */

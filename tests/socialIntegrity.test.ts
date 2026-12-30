@@ -261,6 +261,7 @@ describe('/forget social provenance', () => {
     const forgetBySourceMessage = vi.fn().mockResolvedValue(2);
     const findByMessageId = vi.fn().mockResolvedValue({
       messageId: 77,
+      telegramId: 1,
       handle: '@alice',
       isBot: false,
       message: { messageText: 'dato personale', timestamp: new Date() },
@@ -289,7 +290,7 @@ describe('/forget social provenance', () => {
 
     expect(expireBySourceMessage).toHaveBeenCalledWith(-100, 77);
     expect(forgetBySourceMessage).toHaveBeenCalledWith(-100, 77);
-    expect(findByMessageId).toHaveBeenCalledWith(-100, 77);
+    expect(findByMessageId).toHaveBeenCalledWith(-100, 77, null);
     expect(result?.text).toBe('forget_done');
   });
 

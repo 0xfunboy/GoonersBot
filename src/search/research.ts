@@ -11,6 +11,8 @@ export interface ResearchEvidence {
   /** Hash of the actual extracted text inspected, not a claim about the original HTML. */
   extractedTextSha256: string;
   excerpt: string;
+  truncated?: boolean;
+  extraction?: PageSummary['extraction'];
 }
 
 export interface ResearchClaim {
@@ -101,7 +103,12 @@ export async function runBoundedResearch(
           gaps.push('Research time budget exhausted while opening sources.');
       }
       for (const page of pages.slice(0, 4)) {
-        if (!urls.includes(page.requestedUrl ?? page.url) || !page.text.trim()) continue;
+        if (
+          !urls.includes(page.requestedUrl ?? page.url) ||
+          !page.text.trim() ||
+          page.text.trim() === page.title.trim()
+        )
+          continue;
         inspectedUrls.add(page.requestedUrl ?? page.url);
         if (evidence.some((item) => item.url === page.url)) continue;
         const inspected = page.text.slice(0, 16_000);
@@ -112,17 +119,27 @@ export async function runBoundedResearch(
           observedAt: page.inspectedAt ?? new Date().toISOString(),
           extractedTextSha256: createHash('sha256').update(inspected).digest('hex'),
           excerpt: inspected.slice(0, 4000),
+          truncated: Boolean(page.truncated || page.text.length > 4000),
+          extraction: page.extraction,
         });
       }
       for (const result of results) {
-        if (!inspectedUrls.has(result.url) && result.content.trim())
-          snippets.push({ text: result.content.slice(0, 500), url: result.url });
+        if (!inspectedUrls.has(result.url) && !snippets.some((item) => item.url === result.url)) {
+          if (result.content.trim())
+            snippets.push({ text: result.content.slice(0, 500), url: result.url });
+          else if (result.title.trim())
+            snippets.push({ text: 'Title only: ' + result.title.slice(0, 240), url: result.url });
+        }
       }
     }
     if (!evidence.length && !snippets.length) return null;
     const claims = reconcileExtractedClaims(evidence, snippets);
     if (snippets.length)
       gaps.push('Some search results could not be opened: their snippets remain unverified.');
+    if (evidence.some((item) => item.truncated))
+      gaps.push(
+        'Some opened excerpts were truncated. Do not infer the contents of omitted sections.',
+      );
     if (new Set(evidence.map((item) => new URL(item.url).hostname)).size < 2)
       gaps.push(
         'Fewer than two independently hosted pages were inspected; independent corroboration is missing.',
@@ -139,8 +156,9 @@ export async function runBoundedResearch(
       'Use exact source links and observation dates. Distinguish claims from evidence, disagreements, and missing facts. Never turn an unverified snippet into a confirmed fact or invent prices/availability.',
       ...evidence.map(
         (item) =>
-          `[${item.id}] ${item.title} ${item.url}\nobserved=${item.observedAt}; extracted-text-sha256=${item.extractedTextSha256}\n${item.excerpt}`,
+          `[${item.id}] ${item.title} ${item.url}\nobserved=${item.observedAt}; extracted-text-sha256=${item.extractedTextSha256}${item.truncated ? '; truncated=yes' : ''}${item.extraction ? '; method=' + item.extraction : ''}\n${item.excerpt}`,
       ),
+      ...snippets.map((item) => '[unverified search excerpt] ' + item.url + ' ' + item.text),
       'CLAIM LEDGER (verbatim source statements, not independent fact checking):',
       ...claims.map(
         (claim) =>

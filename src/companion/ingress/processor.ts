@@ -31,6 +31,8 @@ export class DurableUpdateProcessor {
   private stopping = false;
   private pumping: Promise<void> | null = null;
   private wakeRequested = false;
+  private sweepTimer?: NodeJS.Timeout;
+  private sweep?: Promise<void>;
   private readonly scheduled = new Set<string>();
 
   constructor(private readonly options: DurableUpdateProcessorOptions) {
@@ -48,6 +50,24 @@ export class DurableUpdateProcessor {
         'quarantined updates with an unknown external-effect outcome',
       );
     }
+    if (this.stopping) return;
+    this.sweepTimer = setInterval(
+      () => {
+        if (this.sweep || this.stopping) return;
+        this.sweep = this.options.store
+          .quarantineExpired(this.options.botId)
+          .then((count) => {
+            if (count) log.warn({ count }, 'quarantined abandoned Telegram updates');
+          })
+          .catch((err) => log.error({ err }, 'inbox lease reconciliation failed'))
+          .finally(() => {
+            this.sweep = undefined;
+            this.wake();
+          });
+      },
+      Math.min(30000, Math.max(100, Math.floor(this.options.leaseMs / 3))),
+    );
+    this.sweepTimer.unref();
     this.wake();
   }
 
@@ -65,7 +85,8 @@ export class DurableUpdateProcessor {
 
   async stop(timeoutMs = 15_000): Promise<void> {
     this.stopping = true;
-    await this.pumping;
+    clearInterval(this.sweepTimer);
+    await Promise.all([this.pumping, this.sweep]);
     await this.options.executor.drain(timeoutMs);
   }
 
@@ -77,6 +98,7 @@ export class DurableUpdateProcessor {
       const entries = await this.options.store.listQueued(this.options.botId, available);
       let accepted = 0;
       for (const entry of entries) {
+        if (this.stopping) return;
         if (!entry.payload) continue;
         const key = `${entry.botId}:${entry.updateId}`;
         if (this.scheduled.has(key)) continue;

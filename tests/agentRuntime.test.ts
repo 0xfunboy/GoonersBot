@@ -1,3 +1,4 @@
+import type { AnimeArchivePreparationResult } from '../src/anime/archive/service.js';
 import { describe, expect, it, vi } from 'vitest';
 import { AgentRuntime, type AgentRuntimeInput } from '../src/services/agentRuntime.js';
 import type { ToolExecutionContext, ToolExecutionOutput } from '../src/agent/types.js';

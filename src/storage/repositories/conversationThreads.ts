@@ -17,17 +17,26 @@ export class ConversationThreadsRepo {
     await col.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
   }
 
-  async listActive(chatId: number, limit = 12): Promise<ConversationThreadDoc[]> {
+  async listActive(
+    chatId: number,
+    limit = 12,
+    telegramTopicId: number | null = null,
+  ): Promise<ConversationThreadDoc[]> {
     return this.col
-      .find({ chatId, status: 'active', expiresAt: { $gt: new Date() } })
+      .find({ chatId, telegramTopicId, status: 'active', expiresAt: { $gt: new Date() } })
       .sort({ updatedAt: -1 })
       .limit(limit)
       .toArray();
   }
 
-  async findByMessageId(chatId: number, messageId: number): Promise<ConversationThreadDoc | null> {
+  async findByMessageId(
+    chatId: number,
+    messageId: number,
+    telegramTopicId: number | null = null,
+  ): Promise<ConversationThreadDoc | null> {
     return this.col.findOne({
       chatId,
+      telegramTopicId,
       sourceMessageIds: messageId,
       status: 'active',
       expiresAt: { $gt: new Date() },
@@ -37,7 +46,12 @@ export class ConversationThreadsRepo {
   async upsert(doc: ConversationThreadDoc): Promise<void> {
     await this.col.updateOne(
       { chatId: doc.chatId, threadId: doc.threadId },
-      { $set: doc },
+      {
+        $set: doc,
+        ...(!doc.embedding && !doc.embeddingSpace
+          ? { $unset: { embedding: '', embeddingSpace: '' } }
+          : {}),
+      },
       { upsert: true },
     );
   }

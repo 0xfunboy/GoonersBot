@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { ChatQuotaDoc } from '../domain/entities.js';
 import { emptyDailyCounters, emptyHourlyCounters } from '../storage/repositories/chatQuota.js';
 import type { Storage } from '../storage/index.js';
@@ -21,6 +22,8 @@ export interface QuotaDecision {
   reason?: QuotaDenyReason;
   retryAfterSeconds?: number;
   tokenReservation?: number;
+  reservationId?: string;
+  exceedsPlan?: boolean;
   thresholdAlert?: 'quota_50' | 'quota_90';
   conversationsLeft?: number;
   totalConversations?: number;
@@ -145,7 +148,9 @@ export class GroupQuotaService {
 
       return {
         allowed: true,
-        ...(tokenReservation > 0 ? { tokenReservation } : {}),
+        ...(tokenReservation > 0
+          ? { tokenReservation, reservationId: reserveInWindow(doc, 'tokens', tokenReservation) }
+          : {}),
         ...(thresholdAlert
           ? {
               thresholdAlert,
@@ -174,6 +179,7 @@ export class GroupQuotaService {
   async reserveMedia(chatId: number, bytes: number): Promise<QuotaDecision> {
     if (!Number.isSafeInteger(bytes) || bytes < 0) return denied('media_bytes');
     return this.mutate(chatId, (doc, plan, now) => {
+      if (bytes > plan.mediaBytesDaily) return { ...denied('media_bytes'), exceedsPlan: true };
       const media = resourceLimit(doc, plan, 'media');
       if (media.counter + 1 > media.limit) {
         return denied('media', secondsToNextWindow(now, false));
@@ -184,7 +190,7 @@ export class GroupQuotaService {
       }
       incrementResource(doc, 'media', 1);
       incrementResource(doc, 'media_bytes', bytes);
-      return { allowed: true };
+      return { allowed: true, reservationId: reserveInWindow(doc, 'media', bytes) };
     });
   }
 
@@ -200,22 +206,42 @@ export class GroupQuotaService {
   }
 
   /** Roll back a reservation when Telegram definitively rejects the delivery. */
-  async releaseMedia(chatId: number, bytes: number): Promise<void> {
-    if (!Number.isSafeInteger(bytes) || bytes < 0) return;
-    await this.mutate(chatId, (doc) => {
-      doc.daily.media = Math.max(0, doc.daily.media - 1);
-      doc.daily.mediaBytes = Math.max(0, doc.daily.mediaBytes - bytes);
+  async releaseMedia(
+    chatId: number,
+    bytes: number,
+    reservationId: string | undefined,
+  ): Promise<void> {
+    if (!reservationId || !Number.isSafeInteger(bytes) || bytes < 0) return;
+    const result = await this.mutate(chatId, (doc) => {
+      if (consumeReservation(doc, 'media', bytes, reservationId)) {
+        doc.daily.media = Math.max(0, doc.daily.media - 1);
+        doc.daily.mediaBytes = Math.max(0, doc.daily.mediaBytes - bytes);
+      }
       return { allowed: true };
     });
+    if (!result.allowed) throw new Error('media settlement contention');
   }
 
-  /** Adjust the daily token ledger after a completed turn. Overages block the following turn. */
-  async recordLlmTokens(chatId: number, tokens: number, reservedTokens = 0): Promise<void> {
-    if (tokens <= 0 && reservedTokens <= 0) return;
-    await this.mutate(chatId, (doc) => {
+  /** Late or duplicate receipts cannot change a different window or another turn. */
+  async recordLlmTokens(
+    chatId: number,
+    tokens: number,
+    reservedTokens = 0,
+    reservationId?: string,
+  ): Promise<void> {
+    if (!Number.isSafeInteger(tokens) || tokens < 0) throw new RangeError('invalid token usage');
+    if (!tokens && !reservedTokens) return;
+    const result = await this.mutate(chatId, (doc) => {
+      if (
+        (reservationId || reservedTokens) &&
+        !consumeReservation(doc, 'tokens', reservedTokens, reservationId)
+      ) {
+        return { allowed: true };
+      }
       doc.daily.llmTokens = Math.max(0, doc.daily.llmTokens + tokens - reservedTokens);
       return { allowed: true };
     });
+    if (!result.allowed) throw new Error('token settlement contention');
   }
 
   /** Current media allowance status and remaining limits for chat notifications. */
@@ -306,14 +332,38 @@ function incrementResource(doc: ChatQuotaDoc, resource: QuotaResource, amount: n
   }
 }
 
+function reserveInWindow(doc: ChatQuotaDoc, kind: 'media' | 'tokens', amount: number) {
+  const id = randomUUID();
+  (doc.reservations ??= {})[id] = { kind, amount, dayKey: doc.dayKey };
+  return id;
+}
+
+function consumeReservation(
+  doc: ChatQuotaDoc,
+  kind: 'media' | 'tokens',
+  amount: number,
+  id?: string,
+) {
+  if (!id || !doc.reservations) return false;
+  const entry = doc.reservations[id];
+  if (!entry || entry.kind !== kind || entry.amount !== amount || entry.dayKey !== doc.dayKey)
+    return false;
+  delete doc.reservations[id];
+  return true;
+}
+
+const maxCooldownMs =
+  1000 * Math.max(...Object.values(QUOTA_PLANS).map((p) => p.antiFlood.userCooldownSeconds));
+
 function normalizeWindows(doc: ChatQuotaDoc, now: Date): void {
   const dayKey = zonedKey(now, false);
   const hourKey = zonedKey(now, true);
-  const minuteKey = `${hourKey}:${zonedPart(now, 'minute')}`;
+  const minuteKey = `${hourKey}:${String(now.getUTCMinutes()).padStart(2, '0')}`;
   if (doc.dayKey !== dayKey) {
     doc.dayKey = dayKey;
     doc.daily = emptyDailyCounters();
     doc.warnedThresholds = {};
+    doc.reservations = {};
   }
   if (doc.hourKey !== hourKey) {
     doc.hourKey = hourKey;
@@ -322,35 +372,33 @@ function normalizeWindows(doc: ChatQuotaDoc, now: Date): void {
   if (doc.minuteKey !== minuteKey) {
     doc.minuteKey = minuteKey;
     doc.minute = { chatRequests: 0, userRequests: {} };
-    doc.lastUserRequestAt = {};
-    doc.lastChatRequestAt = undefined;
+    for (const [user, at] of Object.entries(doc.lastUserRequestAt)) {
+      if (now.getTime() - at.getTime() >= maxCooldownMs) delete doc.lastUserRequestAt[user];
+    }
   }
 }
 
+// Reuse ICU data on the hot path. Rome's offset is always a whole number of hours.
+const civilClock = new Intl.DateTimeFormat('en-CA', {
+  timeZone: TIME_ZONE,
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  hourCycle: 'h23',
+});
 function zonedKey(now: Date, includeHour: boolean): string {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: TIME_ZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    ...(includeHour ? { hour: '2-digit', hourCycle: 'h23' as const } : {}),
-  }).formatToParts(now);
-  const read = (type: Intl.DateTimeFormatPartTypes): string =>
+  const parts = civilClock.formatToParts(now);
+  const read = (type: Intl.DateTimeFormatPartTypes) =>
     parts.find((part) => part.type === type)?.value ?? '00';
-  return includeHour
-    ? `${read('year')}-${read('month')}-${read('day')}-${read('hour')}`
-    : `${read('year')}-${read('month')}-${read('day')}`;
-}
-
-function zonedPart(now: Date, type: Intl.DateTimeFormatPartTypes): string {
-  return (
-    new Intl.DateTimeFormat('en-CA', {
-      timeZone: TIME_ZONE,
-      minute: '2-digit',
-    })
-      .formatToParts(now)
-      .find((part) => part.type === type)?.value ?? '00'
-  );
+  const date = `${read('year')}-${read('month')}-${read('day')}`;
+  if (!includeHour) return date;
+  const hour = read('hour');
+  // Keep the legacy key except for the second 02:00 when clocks move back.
+  const repeated =
+    hour === '02' &&
+    civilClock.format(new Date(now.getTime() - 3600000)) === civilClock.format(now);
+  return date + '-' + hour + (repeated ? '-repeat' : '');
 }
 
 function cloneQuota(doc: ChatQuotaDoc): ChatQuotaDoc {
@@ -360,6 +408,7 @@ function cloneQuota(doc: ChatQuotaDoc): ChatQuotaDoc {
     hourly: { ...doc.hourly },
     minute: { chatRequests: doc.minute.chatRequests, userRequests: { ...doc.minute.userRequests } },
     lastUserRequestAt: { ...doc.lastUserRequestAt },
+    reservations: { ...doc.reservations },
     warnedThresholds: { ...doc.warnedThresholds },
   };
 }

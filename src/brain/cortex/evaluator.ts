@@ -9,7 +9,7 @@ import {
   type SourcedCortexDecision,
 } from './schema.js';
 import { fallbackCortex } from './fallback.js';
-import { buildCortexPrompt, CORTEX_SYSTEM } from './prompt.js';
+import { buildCortexPrompt, cortexSystemFor } from './prompt.js';
 import {
   cortexCapabilitiesFromSnapshot,
   legacyProviderFor,
@@ -18,6 +18,7 @@ import {
   type RuntimeCapabilitySnapshotItem,
 } from '../../companion/capabilities/catalog.js';
 import type { TurnContext } from '../../companion/context/contracts.js';
+import { authoredInstruction } from '../../companion/context/instruction.js';
 import { isRefusal } from '../../services/modelRouter.js';
 
 const log = childLogger('cortex');
@@ -41,6 +42,7 @@ export interface CortexCapabilities {
   dataAnalysis?: boolean;
   workflows?: boolean;
   tts: boolean;
+  transcribe?: boolean;
   email?: boolean;
   modelCatalog?: boolean;
   capabilityForge?: boolean;
@@ -50,6 +52,8 @@ export interface CortexInput {
   scene: SceneAnalysis;
   history: StoredMessage[];
   currentMessage: string;
+  language?: string;
+  visualDescription?: string | null;
   threadContext?: string;
   botIsAddressed: boolean;
   recentNegativeFeedback: boolean;
@@ -91,9 +95,12 @@ export class Cortex {
     try {
       const model = input.model ?? this.cfg.model;
       const parsed = await this.llm.jsonCompletion({
-        system: CORTEX_SYSTEM,
+        stage: 'cortex',
+        system: cortexSystemFor(availableTools),
         prompt: buildCortexPrompt({
           currentMessage: input.currentMessage,
+          language: input.language,
+          visualDescription: input.visualDescription,
           threadContext: input.threadContext,
           availableTools,
           availableCapabilityDetails: input.capabilityDetails,
@@ -113,7 +120,7 @@ export class Cortex {
         ...normalizeDecision(
           { ...parsed, toolCalls: parsed.toolCalls ?? [] },
           availableTools,
-          input.currentMessage,
+          input.turnContext?.originalText || input.turnContext?.transcript || input.currentMessage,
         ),
         source: 'llm',
       };
@@ -130,6 +137,10 @@ export function normalizeDecision(
   currentMessage: string,
 ): CortexDecision {
   const allowed = new Set(availableTools);
+  const mailbox = decision.toolCalls.some((call) => call.tool === 'email');
+  // Never send a mailbox request to a generic search provider as a fallback.
+  if (mailbox && !allowed.has('email'))
+    return { ...decision, toolCalls: [], needsGrounding: true, conversationalReply: undefined };
   const allowedToolCalls = decision.toolCalls.filter((call) => allowed.has(call.tool));
   const hasAnimeKnowledge = allowedToolCalls.some((call) => call.tool === 'anime_knowledge');
   const hasAnimeArchive = allowedToolCalls.some((call) => call.tool === 'anime_archive');
@@ -153,6 +164,7 @@ export function normalizeDecision(
   });
   if (
     decision.needsGrounding &&
+    !mailbox &&
     !decision.intents.includes('stay_quiet') &&
     allowed.has('web_search') &&
     // Anime metadata and archive availability each have a structured authoritative tool. Do not
@@ -162,7 +174,7 @@ export function normalizeDecision(
   ) {
     toolCalls.push({
       tool: 'web_search',
-      query: currentMessage,
+      query: authoredInstruction(currentMessage),
       reason: 'model marked needsGrounding without web_search',
     });
   }
@@ -174,7 +186,7 @@ export function normalizeDecision(
   ) {
     toolCalls.push({
       tool: 'image_gen',
-      query: currentMessage,
+      query: authoredInstruction(currentMessage),
       reason: 'model marked image generation intent without image_gen tool call',
     });
   }
@@ -220,6 +232,7 @@ export function availableToolsFor(capabilities: CortexCapabilities): CortexTool[
   if (capabilities.documentCreation ?? capabilities.translation) tools.push('document_create');
   if (capabilities.dataAnalysis) tools.push('data_analysis');
   if (capabilities.workflows) tools.push('workflow');
+  if (capabilities.transcribe) tools.push('transcribe');
   if (capabilities.tts) tools.push('tts');
   if (capabilities.email) tools.push('email');
   if (capabilities.modelCatalog) tools.push('model_catalog');

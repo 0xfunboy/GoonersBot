@@ -173,8 +173,14 @@ function harness(
 ) {
   const upsert = vi.fn(async () => undefined);
   const cacheDelete = vi.fn(async () => undefined);
-  const reserveMedia = vi.fn(async () => ({ allowed: options.quotaAllowed !== false }));
-  const canReserveMedia = vi.fn(async () => ({ allowed: options.quotaAllowed !== false }));
+  const reserveMedia = vi.fn(async () => ({
+    allowed: options.quotaAllowed !== false,
+    reservationId: 'test-media',
+  }));
+  const canReserveMedia = vi.fn(async () => ({
+    allowed: options.quotaAllowed !== false,
+    reservationId: 'test-media',
+  }));
   const releaseMedia = vi.fn(async () => undefined);
   const storage = fakeStorage({
     linkMediaCache: {
@@ -598,7 +604,7 @@ describe('LinkMediaService', () => {
     });
 
     expect(result.handled).toBe(true);
-    expect(releaseMedia).toHaveBeenCalledWith(-100, 1);
+    expect(releaseMedia).toHaveBeenCalledWith(-100, 1, 'test-media');
     expect(cacheDelete).toHaveBeenCalledOnce();
     expect(reserveMedia).toHaveBeenLastCalledWith(-100, 5);
   });
@@ -625,7 +631,9 @@ describe('LinkMediaService', () => {
     mocks.extract.mockResolvedValue(
       post([{ kind: 'image', url: 'https://media.example/image.jpg' }]),
     );
-    mocks.sendPrepared.mockRejectedValue(new Error('network timeout'));
+    mocks.sendPrepared.mockRejectedValue(
+      Object.assign(new Error('Bad Request'), { error_code: 400 }),
+    );
     const { service, releaseMedia } = harness();
 
     const result = await service.handleMessage({
@@ -640,7 +648,25 @@ describe('LinkMediaService', () => {
       handled: false,
       failedUrls: ['https://source.example/post'],
     });
-    expect(releaseMedia).toHaveBeenCalledWith(-100, 5);
+    expect(releaseMedia).toHaveBeenCalledWith(-100, 5, 'test-media');
+  });
+
+  it('does not release media after a lost response on a fresh upload', async () => {
+    mocks.extract.mockResolvedValue(
+      post([{ kind: 'image', url: 'https://media.example/image.jpg' }]),
+    );
+    mocks.sendPrepared.mockRejectedValue(new Error('network timeout'));
+    const { service, releaseMedia } = harness();
+    const result = await service.handleMessage({
+      ctx: {} as GrammyContext,
+      person,
+      context,
+      text: 'https://source.example/post',
+      addressed: false,
+    });
+    expect(result.handled).toBe(false);
+    expect(mocks.sendPrepared).toHaveBeenCalledOnce();
+    expect(releaseMedia).not.toHaveBeenCalled();
   });
 
   it('keeps a valid cache on transient Telegram failure and does not redownload', async () => {
@@ -664,7 +690,7 @@ describe('LinkMediaService', () => {
     });
 
     expect(result.handled).toBe(false);
-    expect(releaseMedia).toHaveBeenCalledWith(-100, 5);
+    expect(releaseMedia).toHaveBeenCalledWith(-100, 5, 'test-media');
     expect(cacheDelete).not.toHaveBeenCalled();
     expect(mocks.extract).not.toHaveBeenCalled();
     expect(mocks.download).not.toHaveBeenCalled();

@@ -2,18 +2,20 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { access, mkdtemp, rm } from 'node:fs/promises';
 import { createServer } from 'node:net';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { MongoClient } from 'mongodb';
 
 const candidates = [
+  process.env['GOONEURO_TEST_MONGOD'],
   '/usr/bin/mongod',
   '/usr/local/bin/mongod',
-  '/home/funboy/.local/mongodb/bin/mongod',
+  join(homedir(), '.local/mongodb/bin/mongod'),
 ];
 let executable: string | undefined;
 for (const candidate of candidates) {
+  if (!candidate) continue;
   try {
     await access(candidate);
     executable = candidate;
@@ -88,15 +90,21 @@ try {
     }
   }
   assert(ready, 'Isolated mongod did not become ready');
-  const test = spawn(process.execPath, ['--import', 'tsx', 'scripts/verify-companion-mongo.ts'], {
-    stdio: 'inherit',
-    env: { ...process.env, MONGO_URI: uri },
-  });
-  const code = await new Promise<number | null>((resolve, reject) => {
-    test.once('error', reject);
-    test.once('exit', resolve);
-  });
-  process.exitCode = code === 0 ? 0 : 1;
+  if (process.argv.includes('--product')) {
+    const { verifyProduct } = await import('./verify-product.js');
+    const home = await mkdtemp(join(directory, 'offline-'));
+    await verifyProduct(uri, home);
+  } else {
+    const test = spawn(process.execPath, ['--import', 'tsx', 'scripts/verify-companion-mongo.ts'], {
+      stdio: 'inherit',
+      env: { ...process.env, MONGO_URI: uri },
+    });
+    const code = await new Promise<number | null>((resolve, reject) => {
+      test.once('error', reject);
+      test.once('exit', resolve);
+    });
+    process.exitCode = code === 0 ? 0 : 1;
+  }
 } finally {
   if (!exited) mongo.kill('SIGTERM');
   await Promise.race([closed, delay(5000)]);

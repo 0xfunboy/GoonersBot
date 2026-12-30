@@ -30,11 +30,15 @@ export class TtsProvider {
     return (language && VOICE_BY_LANGUAGE[language]) || this.cfg.voice;
   }
 
+  exceedsLimit(text: string): boolean {
+    return sanitize(text).length > this.cfg.maxChars;
+  }
+
   /** Synthesize text → OGG/Opus voice-note Buffer, or null if disabled/failed/empty. */
   async synth(text: string, language?: string, signal?: AbortSignal): Promise<Buffer | null> {
     if (!this.cfg.enabled || !this.cfg.baseUrl) return null;
-    const clean = sanitize(text).slice(0, this.cfg.maxChars);
-    if (clean.length === 0) return null;
+    const clean = sanitize(text);
+    if (clean.length === 0 || clean.length > this.cfg.maxChars) return null;
     const input = clean;
     const voice = this.voiceFor(language);
     const responseFormat =

@@ -1,3 +1,5 @@
+import { roundNotes, type RoundOptions } from '../roundOptions.js';
+import { scoreEvent, StaleRound, RepeatedMove } from '../roundStore.js';
 import type { LLMProvider } from '../../providers/llm/types.js';
 import type { ParoliereGameState, ParoliereGuessResult, ParolierePlayer } from './types.js';
 import { ParoliereRepository } from './repository.js';
@@ -17,11 +19,17 @@ export function normalizeItalianWord(raw: string): string {
     .replace(/[^A-Z]/g, '');
 }
 
+let lastRoundNumber = 0;
+
 export class ParoliereService {
   constructor(
     private readonly repo: ParoliereRepository = new ParoliereRepository(),
     private readonly llm?: LLMProvider,
   ) {}
+
+  forTopic(topicId: number | null, messageId?: number, actorId?: number): ParoliereService {
+    return new ParoliereService(this.repo.scoped({ topicId, messageId, actorId }), this.llm);
+  }
 
   async getActiveGame(chatId: number): Promise<ParoliereGameState | null> {
     return this.repo.getActiveGame(chatId);
@@ -43,10 +51,15 @@ export class ParoliereService {
     return this.repo.setTransientMessageIds(chatId, roundNumber, messageIds);
   }
 
+  teamAction(chatId: number, action: 'entra' | 'esci' | 'squadra') {
+    return this.repo.teamAction(chatId, action);
+  }
+
   async startRound(
     chatId: number,
     starter: ParolierePlayer,
     customTheme?: string,
+    options: RoundOptions = {},
   ): Promise<{ text: string; game: ParoliereGameState }> {
     const existing = await this.repo.getActiveGame(chatId);
     if (existing) {
@@ -56,6 +69,7 @@ export class ParoliereService {
       };
     }
 
+    const mode = await this.repo.newMode(chatId, starter.telegramId, options);
     const usedWords = await this.repo.getUsedWords(chatId);
     const wordData = await generateCortexWord(this.llm, customTheme, usedWords);
     const normalizedWord = normalizeItalianWord(wordData.word);
@@ -63,7 +77,8 @@ export class ParoliereService {
 
     const game: ParoliereGameState = {
       chatId,
-      roundNumber: Date.now(),
+      ...mode,
+      roundNumber: Math.max(Date.now(), lastRoundNumber + 1),
       word: wordData.word,
       normalizedWord,
       category: wordData.category,
@@ -73,7 +88,7 @@ export class ParoliereService {
       triedLetters: [],
       wrongLetters: [],
       wrongWords: [],
-      maxErrors: 7,
+      maxErrors: mode.level === 'facile' ? 10 : mode.level === 'difficile' ? 5 : 7,
       currentStrikes: 0,
       status: 'active',
       starter: {
@@ -85,7 +100,15 @@ export class ParoliereService {
       lastActivityAt: now,
     };
 
-    await this.repo.saveGame(game);
+    lastRoundNumber = game.roundNumber;
+    try {
+      await this.repo.saveGame(game);
+    } catch (error) {
+      if (!(error instanceof StaleRound || error instanceof RepeatedMove)) throw error;
+      const active = await this.repo.getActiveGame(chatId);
+      if (!active) throw error;
+      return { game: active, text: this.renderBoard(active) };
+    }
 
     const welcome = [
       `🎮 <b>IL PAROLIERE — Nuova Partita!</b>`,
@@ -104,7 +127,31 @@ export class ParoliereService {
     player: ParolierePlayer,
     rawInput: string,
   ): Promise<ParoliereGuessResult> {
+    for (let i = 0; i < 5; i++) {
+      try {
+        return await this.applyGuess(chatId, player, rawInput);
+      } catch (error) {
+        if (error instanceof RepeatedMove)
+          return { status: 'invalid', player, pointsAwarded: 0, message: 'Mossa già registrata.' };
+        if (!(error instanceof StaleRound)) throw error;
+      }
+    }
+    return {
+      status: 'invalid',
+      player,
+      pointsAwarded: 0,
+      message: 'La partita è cambiata. Riprova.',
+    };
+  }
+
+  private async applyGuess(
+    chatId: number,
+    player: ParolierePlayer,
+    rawInput: string,
+  ): Promise<ParoliereGuessResult> {
     const game = await this.repo.getActiveGame(chatId);
+    if (game && !this.repo.canPlay(game, player.telegramId))
+      return { status: 'invalid', player, pointsAwarded: 0, message: 'Per giocare usa /p entra.' };
     if (!game) {
       return {
         status: 'no_active_game',
@@ -158,7 +205,7 @@ export class ParoliereService {
       if (occurrences > 0) {
         game.revealedLetters.push(letter);
         const points = occurrences; // 1 point per letter found
-        await this.repo.recordScore(chatId, player, points, false);
+        const event = scoreEvent(player, points, false);
 
         // Check if all letters are now revealed
         const remainingHidden = this.countHiddenLetters(game);
@@ -170,7 +217,7 @@ export class ParoliereService {
             name: player.name,
             pointsWon: points,
           };
-          await this.repo.saveGame(game);
+          await this.repo.saveGame(game, event);
 
           const winComment = await getVictoryCommentAsync(
             player.userHandle,
@@ -180,6 +227,7 @@ export class ParoliereService {
             this.llm,
           );
           const victoryText = [
+            ...roundNotes(game, 'p'),
             `🎉 <b>PAROLA COMPLETATA!</b>`,
             `<b>${escapeHtml(player.userHandle)}</b> ha svelato l’ultima lettera!`,
             `La parola era: <b>${game.word}</b>`,
@@ -200,7 +248,7 @@ export class ParoliereService {
           };
         }
 
-        await this.repo.saveGame(game);
+        await this.repo.saveGame(game, event);
         const commentary = await generateGameCommentary(
           {
             event: 'letter_hit',
@@ -291,8 +339,7 @@ export class ParoliereService {
         pointsWon: totalPointsWon,
       };
 
-      await this.repo.recordScore(chatId, player, totalPointsWon, true);
-      await this.repo.saveGame(game);
+      await this.repo.saveGame(game, scoreEvent(player, totalPointsWon, true));
 
       const winComment = await getVictoryCommentAsync(
         player.userHandle,
@@ -302,6 +349,7 @@ export class ParoliereService {
         this.llm,
       );
       const text = [
+        ...roundNotes(game, 'p'),
         `🏆 <b>BINGO! PAROLA ESATTA!</b>`,
         `Grande colpo di <b>${escapeHtml(player.userHandle)}</b>!`,
         `La parola misteriosa era: <b>${game.word}</b>!`,
@@ -370,6 +418,7 @@ export class ParoliereService {
       return 'Nessuna partita attiva. Iniziane una con <code>/paroliere</code>!';
     }
 
+    if (!this.repo.canPlay(game)) return 'Per giocare usa /p entra.';
     if (game.cluesRevealed >= game.clues.length) {
       return '💡 Tutti gli indizi a disposizione sono già stati rivelati!';
     }
@@ -406,6 +455,7 @@ export class ParoliereService {
       return 'Nessuna partita attiva da annullare.';
     }
 
+    if (!this.repo.canPlay(game, player.telegramId)) return 'Per giocare usa /p entra.';
     game.status = 'cancelled';
     await this.repo.saveGame(game);
 
@@ -458,6 +508,7 @@ export class ParoliereService {
         : `💡 Indizi disponibili: ${game.clues.length} (chiedi con <code>/p indizio</code>)`;
 
     return [
+      ...roundNotes(game, 'p'),
       `🎭 Tema: <b>${escapeHtml(game.category)}</b>`,
       `Parola: <code>${displayTiles}</code>  (${game.word.length} lettere)`,
       '',

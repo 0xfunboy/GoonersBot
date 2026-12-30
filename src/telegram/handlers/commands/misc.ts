@@ -1,3 +1,4 @@
+import { actorKey } from '../../../utils/handles.js';
 import type { CommandSpec } from '../types.js';
 import type { CommandResponse } from '../../../domain/types.js';
 import { Priority } from '../types.js';
@@ -12,7 +13,7 @@ export const usageCommand: CommandSpec = {
   needsTermsAccepted: true,
   priority: Priority.LAST,
   async handle({ services, person }) {
-    const report = await services.usage.getReport(person.userHandle);
+    const report = await services.usage.getReport(actorKey(person.telegramId));
     return { text: 'usage_text', vars: { this_month_usage: report.usage, limit: report.limit } };
   },
 };
@@ -103,7 +104,18 @@ export const helpCommand: CommandSpec = {
                 : 'These descriptions come from installed capabilities and may remain in the language in which they were created.',
           ].join('\n');
     return {
-      rawText: [intro, catalog, dynamicSection].filter(Boolean).join('\n\n'),
+      rawText: [
+        intro,
+        language === 'italian'
+          ? '/pannello · disponibilità e quote della chat'
+          : language === 'spanish'
+            ? '/panel · funciones y límites del chat'
+            : '/panel · chat features and limits',
+        catalog,
+        dynamicSection,
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
       textFormat: 'plain',
     };
   },

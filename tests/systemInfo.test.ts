@@ -87,7 +87,7 @@ function snapshotReader(): SystemInfoReader {
       biosVersion: '2.4',
       components: [
         {
-          category: 'graphics',
+          category: 'graphics' as const,
           name: 'Intel Corporation HD Graphics 630',
           vendorId: '0x8086',
           deviceId: '0x5912',
@@ -256,7 +256,7 @@ describe('NodeSystemInfoReader', () => {
     });
     expect(hardware.components).toEqual([
       {
-        category: 'graphics',
+        category: 'graphics' as const,
         name: 'Intel Corporation HD Graphics 630',
         vendorId: '0x8086',
         deviceId: '0x5912',
@@ -361,7 +361,7 @@ describe('SystemInfoService', () => {
         boardName: 'alice.private.example',
         productName: 'aa:bb:cc:dd:ee:ff',
         biosVersion: '550e8400-e29b-41d4-a716-446655440000',
-        components: [{ category: 'graphics', name: '/home/alice/gpu' }],
+        components: [{ category: 'graphics' as const, name: '/home/alice/gpu' }],
       })),
       readSensors: vi.fn(async () => ({
         temperatures: [{ chip: '@alice', label: '/home/alice/sensor', celsius: 40 }],
@@ -477,7 +477,7 @@ describe('SystemInfoService', () => {
         if (filePath === '/sys/class/hwmon/hwmon0/temp1_input') return '67500';
         return undefined;
       },
-      blockDeviceSizeBytes: async () => undefined,
+
       rootFileSystemStats: async () => ({
         blockSize: 4096,
         blocks: Math.floor((500 * GiB) / 4096),

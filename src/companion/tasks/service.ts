@@ -3,6 +3,7 @@ import { childLogger } from '../../utils/logger.js';
 import {
   TaskAuthorityError,
   TaskEffectUnknownError,
+  TaskEffectRejectedError,
   TaskRetryableError,
   taskRetryResumeAt,
   type CompanionTask,
@@ -260,6 +261,12 @@ export class CompanionTaskService {
           );
           return receipt;
         } catch (error) {
+          if (error instanceof TaskEffectRejectedError) {
+            if (await this.repository.rejectEffect(claim, key).catch(() => false)) {
+              task.effects = task.effects.filter((entry) => entry.key !== key);
+              throw error;
+            }
+          }
           throw error instanceof TaskEffectUnknownError
             ? error
             : new TaskEffectUnknownError(key, { cause: error });

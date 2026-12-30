@@ -2,7 +2,7 @@ import type { Storage } from '../storage/index.js';
 import type { KnowledgeDoc } from '../storage/repositories/knowledge.js';
 import type { Embedder } from '../rag/embedder.js';
 import { NullEmbedder } from '../rag/embedder.js';
-import { cosineSimilarity } from '../rag/types.js';
+import { compatibleCosine } from '../rag/types.js';
 import { childLogger } from '../utils/logger.js';
 
 const log = childLogger('knowledge');
@@ -50,10 +50,10 @@ export class KnowledgeRetriever {
     const entries = await this.load();
     if (entries.length === 0) return [];
 
-    const queryVec = this.embedder.enabled
-      ? ((await this.embedder.embed([`${message} ${topic}`]))[0] ?? [])
-      : [];
-    const embeddingDim = this.cfg.embeddingDim ?? queryVec.length;
+    const query = this.embedder.enabled
+      ? await this.embedder.embedBatch?.([`${message} ${topic}`])
+      : undefined;
+    const embeddingDim = this.cfg.embeddingDim ?? query?.space?.dim ?? 0;
     const minScore = this.cfg.minScore ?? 0.3;
     const scored: RetrievedKnowledge[] = [];
     for (const e of entries) {
@@ -68,11 +68,8 @@ export class KnowledgeRetriever {
         });
         continue;
       }
-      const cosine =
-        queryVec.length === embeddingDim && e.embedding?.length === embeddingDim
-          ? cosineSimilarity(queryVec, e.embedding)
-          : 0;
-      if (cosine >= minScore) {
+      const cosine = compatibleCosine(query, e, embeddingDim);
+      if (cosine !== null && cosine >= minScore) {
         scored.push({
           topic: e.topic,
           text: e.text,

@@ -136,11 +136,35 @@ const envSchema = z.object({
   // Access control (handles normalized to @handle; null => unrestricted)
   ALLOWED_HANDLES: csvHandles,
   ADMIN_HANDLES: csvHandles,
+  ADMIN_TELEGRAM_IDS: strictCsvTelegramIds,
+  ALLOWED_TELEGRAM_IDS: strictCsvTelegramIds,
 
   // Approval gate: only bot admins, approved user ids, or approved chat ids get the model, media
   // generation and link-media. Everyone else (incl. private DMs) is limited to tos/terms/help and
   // receives the "request approval" notice. The JSON store is seeded from these ids on first run.
   APPROVED_CHATS: csvNumbers,
+  ROLLOUT_CHAT_IDS: z
+    .string()
+    .default('')
+    .transform((v) =>
+      v
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean),
+    )
+    .pipe(
+      z.array(
+        z
+          .string()
+          .regex(/^-?[1-9]\d*$/)
+          .transform(Number)
+          .pipe(z.number().int().safe()),
+      ),
+    ),
+  ROLLOUT_SPEECH_PERCENT: z.coerce.number().int().min(0).max(100).default(100),
+  ROLLOUT_CORTEX_PERCENT: z.coerce.number().int().min(0).max(100).default(100),
+  ROLLOUT_MINING_PERCENT: z.coerce.number().int().min(0).max(100).default(100),
+  ROLLOUT_BACKGROUND_PERCENT: z.coerce.number().int().min(0).max(100).default(100),
   APPROVED_USERS: csvNumbers,
   APPROVED_STORE_PATH: z
     .string()
@@ -583,6 +607,7 @@ const envSchema = z.object({
 
   // Jobs
   MEMORY_MINING_ENABLED: boolFromString(true),
+  LEGACY_MAINTENANCE_ENABLED: boolFromString(true),
   /** Maximum new human messages processed by one extraction call. */
   MEMORY_MINING_BATCH_MESSAGES: intFromString(20),
   /** Total bounded chat window, including look-behind context around each new batch. */
@@ -650,8 +675,8 @@ const envSchema = z.object({
     .transform((v) => (v && v.trim() ? v.trim() : 'auto')),
   STT_THREADS: intFromString(4),
   STT_TIMEOUT_MS: intFromString(60000),
-  // Transcribe every incoming voice message (not only when the bot is addressed).
-  STT_TRANSCRIBE_ALL: boolFromString(true),
+  // Deprecated compatibility option. Voice processing requires explicit addressing.
+  STT_TRANSCRIBE_ALL: boolFromString(false),
 
   // Music: /sing /play (and natural language: "mi canti X", "suona X", "play X", "cántame X").
   // Searches YouTube via yt-dlp, extracts up to MUSIC_MAX_DURATION_SECONDS of audio, converts to
@@ -708,6 +733,10 @@ const envSchema = z.object({
 
   // Gooneuro Email Client (IMAP inbox polling + SMTP outbound + mandatory Telegram audit copy)
   EMAIL_ENABLED: boolFromString(false),
+  EMAIL_OWNER_TELEGRAM_ID: z.preprocess(
+    (v) => (v === '' || v == null ? undefined : Number(v)),
+    z.number().int().positive().safe().optional(),
+  ),
   EMAIL_ADDRESS: optStr,
   EMAIL_DISPLAY_NAME: z.string().default('Gooneuro'),
   EMAIL_IMAP_HOST: optStr,

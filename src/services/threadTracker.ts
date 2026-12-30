@@ -1,3 +1,4 @@
+import { authoredText } from '../utils/authoredText.js';
 import { randomUUID } from 'node:crypto';
 import type {
   ConversationEntityDoc,
@@ -8,7 +9,7 @@ import type { ChatContext, IncomingMessage, Person } from '../domain/types.js';
 import type { StoredMessage } from '../storage/repositories/messages.js';
 import type { Storage } from '../storage/index.js';
 import type { Embedder } from '../rag/embedder.js';
-import { cosineSimilarity } from '../rag/types.js';
+import { compatibleCosine, type EmbeddingBatch } from '../rag/types.js';
 import { containsSensitive, redactSecrets } from '../utils/secrets.js';
 import { childLogger } from '../utils/logger.js';
 
@@ -97,11 +98,13 @@ export class ConversationThreadTracker {
     const active = await this.storage.conversationThreads.listActive(
       input.context.chatId,
       this.cfg.maxActive,
+      input.context.threadId ?? null,
     );
     const replyThread = input.context.repliedToMessageId
       ? await this.storage.conversationThreads.findByMessageId(
           input.context.chatId,
           input.context.repliedToMessageId,
+          input.context.threadId ?? null,
         )
       : null;
     // A reply may contain only an injected transcript/media block from the quoted message. Preserve
@@ -117,14 +120,15 @@ export class ConversationThreadTracker {
     const aliasEntities = await this.storage.conversationEntities.findByAlias(
       input.context.chatId,
       aliases,
+      input.context.threadId ?? null,
     );
 
     const semanticText = redactSecrets(semanticThreadText(text, aliases));
     const queryVec =
       this.embedder.enabled &&
       activeForScoring.some((t) => t.embedding?.length === this.cfg.embeddingDim)
-        ? ((await this.embedder.embed([semanticText]))[0] ?? [])
-        : [];
+        ? await this.embedder.embedBatch?.([semanticText])
+        : undefined;
     const scored = activeForScoring
       .map((thread, idx) => ({
         thread,
@@ -163,6 +167,9 @@ export class ConversationThreadTracker {
       now,
       expiresAt,
     });
+    entity.telegramTopicId = input.context.threadId ?? null;
+    if (entity.telegramTopicId !== null)
+      entity.entityId = 'topic:' + entity.telegramTopicId + ':' + entity.entityId;
     const thread = await this.buildThread({
       existing,
       entity,
@@ -204,9 +211,7 @@ export class ConversationThreadTracker {
       {
         chatId: input.context.chatId,
         threadId: thread.threadId,
-        title: thread.title,
-        owner: thread.ownerHandle,
-        aliases,
+        topic: input.context.threadId,
         attached: Boolean(existing),
       },
       'conversation thread tracked',
@@ -251,13 +256,16 @@ export class ConversationThreadTracker {
     ];
     const threadOwner = input.existing?.ownerHandle ?? input.entity.ownerHandle ?? null;
     const summary = summarizeThread(title, threadOwner, input.entity, input.text);
-    const embedding =
+    const batch =
       this.embedder.enabled && input.semanticText
-        ? ((await this.embedder.embed([`${title}\n${summary}\n${entityAliases.join(' ')}`]))[0] ??
-          input.existing?.embedding)
-        : input.existing?.embedding;
+        ? await this.embedder.embedBatch?.([
+            title + '\n' + summary + '\n' + entityAliases.join(' '),
+          ])
+        : undefined;
+    const embedding = batch?.vectors[0];
     return {
       chatId: input.context.chatId,
+      telegramTopicId: input.context.threadId ?? null,
       threadId: input.existing?.threadId ?? randomUUID(),
       title,
       summary,
@@ -269,7 +277,9 @@ export class ConversationThreadTracker {
       sourceMessageIds: [...new Set(sourceMessageIds)].slice(-40),
       lastMessageId: input.context.messageId ?? input.existing?.lastMessageId ?? null,
       lastSpeakerHandle: input.person.userHandle,
-      ...(embedding?.length === this.cfg.embeddingDim ? { embedding } : {}),
+      ...(embedding?.length === this.cfg.embeddingDim && batch?.space?.dim === this.cfg.embeddingDim
+        ? { embedding, embeddingSpace: batch.space }
+        : {}),
       confidence: Math.max(input.existing?.confidence ?? 0, input.entity.confidence),
       status: 'active',
       createdAt: input.existing?.createdAt ?? input.now,
@@ -324,7 +334,7 @@ function scoreThread(input: {
   currentHandle: string;
   replyThreadId?: string | undefined;
   aliasEntities: ConversationEntityDoc[];
-  queryVec: number[];
+  queryVec: EmbeddingBatch | undefined;
   embeddingDim: number;
 }): number {
   let score = Math.max(0, 0.18 - input.index * 0.02);
@@ -334,13 +344,8 @@ function scoreThread(input: {
   score += Math.min(0.8, overlap * 0.22);
   if (input.aliasEntities.some((e) => e.threadIds.includes(input.thread.threadId))) score += 0.55;
   if (input.thread.ownerHandle === input.currentHandle && isFollowup(input.text)) score += 0.3;
-  if (
-    input.queryVec.length === input.embeddingDim &&
-    input.thread.embedding?.length === input.embeddingDim
-  ) {
-    const cos = cosineSimilarity(input.queryVec, input.thread.embedding);
-    if (cos > 0.35) score += cos * 0.45;
-  }
+  const cos = compatibleCosine(input.queryVec, input.thread, input.embeddingDim);
+  if (cos !== null && cos > 0.35) score += cos * 0.45;
   return score;
 }
 
@@ -442,13 +447,7 @@ function authoredThreadText(raw: string): string {
   if (!raw) return '';
   // These blocks are injected by the Telegram adapter from the replied message or a media resolver.
   // They are evidence/context for the reply generator, but they were not authored by this speaker.
-  const markers = ['[transcript of the replied audio/video]:', '[media context]:'];
-  let cut = raw.length;
-  for (const marker of markers) {
-    const index = raw.indexOf(marker);
-    if (index >= 0) cut = Math.min(cut, index);
-  }
-  return raw.slice(0, cut).trim();
+  return authoredText(raw);
 }
 
 function semanticThreadText(text: string, aliases: string[]): string {

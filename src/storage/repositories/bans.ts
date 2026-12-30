@@ -40,7 +40,7 @@ export class BansRepo {
     if (doc.bannedUntil === null) return true; // permanent
     if (doc.bannedUntil.getTime() > now.getTime()) return true;
     // expired - clean up
-    await this.col.deleteOne({ handle });
+    await this.col.deleteOne({ handle, bannedUntil: doc.bannedUntil });
     return false;
   }
 }

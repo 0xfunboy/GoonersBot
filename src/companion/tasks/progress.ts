@@ -24,6 +24,7 @@ export interface CompanionProgressOptions {
   language?: string;
   header?: string;
   taskId?: string;
+  taskVersion?: number;
 }
 
 function isItalian(lang?: string): boolean {
@@ -48,6 +49,14 @@ export class CompanionTaskProgressReporter {
     private readonly api: Pick<Api, 'editMessageText'>,
     private readonly options: CompanionProgressOptions,
   ) {}
+
+  /** Revocation invalidates delayed edits as well as future messages. */
+  stop(): void {
+    this.disabled = true;
+    if (this.throttleTimer) clearTimeout(this.throttleTimer);
+    this.throttleTimer = undefined;
+    this.pendingText = undefined;
+  }
 
   get messageId(): number | undefined {
     return this.options.messageId;
@@ -151,11 +160,15 @@ export class CompanionTaskProgressReporter {
             );
             timer.unref();
           });
+          const target =
+            this.options.taskVersion === undefined
+              ? this.options.taskId
+              : `${this.options.taskId}|${this.options.taskVersion}`;
           const keyboard =
             this.options.taskId && !text.startsWith('✅') && !text.startsWith('⚠️')
               ? new InlineKeyboard()
-                  .text('⏹️ Annulla', `task_cancel|${this.options.taskId}`)
-                  .text('ℹ️ Dettagli', `task_info|${this.options.taskId}`)
+                  .text('⏹️ Annulla', `task_cancel|${target}`)
+                  .text('ℹ️ Dettagli', `task_info|${target}`)
               : undefined;
           const editPromise = keyboard
             ? this.api.editMessageText(this.options.chatId, this.options.messageId, text, {

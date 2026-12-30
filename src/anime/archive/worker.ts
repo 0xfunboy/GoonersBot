@@ -259,12 +259,16 @@ export class AnimeArchiveWorker {
             const nowDate = new Date();
             const resetSeconds = secondsToNextWindow(nowDate, false);
             const resumeAt = new Date(nowDate.getTime() + resetSeconds * 1000 + 5000);
-            await this.storage.animeArchive.jobs.pauseJobForQuota(
+            const paused = await this.storage.animeArchive.jobs.pauseJobForQuota(
               job.id,
+              episode.id,
+              this.workerId,
+              job.claimCount,
               resumeAt,
               safeFailureReason(error),
               nowDate,
             );
+            if (!paused) return;
             log.warn(
               {
                 jobId: job.id,
@@ -280,9 +284,9 @@ export class AnimeArchiveWorker {
             await progress.paused(episode, remaining).catch(() => null);
 
             const alertMsg =
-              `⚠️ <b>Quota download Telegram API esaurita per oggi!</b>\n` +
+              `⚠️ <b>Quota media giornaliera del gruppo esaurita!</b>\n` +
               `Ho messo in pausa la serie <b>${escapeTelegramHtml(job.series.title)}</b> all'episodio ${episode.number} (rimangono <b>${remaining}</b> episodi in coda).\n` +
-              `Per rispettare i limiti delle API di Telegram, i download riprenderanno automaticamente dopo la mezzanotte (00:00) non appena la quota si resetta!`;
+              `I download riprenderanno automaticamente dopo la mezzanotte (00:00) non appena la quota si resetta!`;
             void api
               .sendMessage(job.destination.chatId, alertMsg, {
                 parse_mode: 'HTML',
@@ -303,7 +307,7 @@ export class AnimeArchiveWorker {
             }, wakeMs);
             wakeTimer.unref();
 
-            break;
+            return;
           }
           const retryable = isRetryableFailure(error);
           const failed = await this.storage.animeArchive.jobs.failEpisode(
@@ -427,6 +431,7 @@ export class AnimeArchiveWorker {
     const workdir = await mkdtemp(join(this.instanceTmpDir, 'episode-'));
     let quotaBytes = 0;
     let quotaReserved = false;
+    let quotaReservationId: string | undefined;
     let retainQuota = false;
     try {
       const adapter = this.registry.get(job.source);
@@ -532,12 +537,20 @@ export class AnimeArchiveWorker {
             );
             throw new ArchiveDeliveryOutcomeUnknown(deliveryToken, terminalized);
           }
+          if (decision.exceedsPlan)
+            throw new ArchiveEpisodeFailure(
+              'File exceeds the full daily media allowance for this plan',
+              false,
+            );
+          if (decision.reason === 'chat_burst')
+            throw new ArchiveEpisodeFailure('Temporary quota contention', true);
           throw new ArchiveEpisodeFailure(
             `Media quota unavailable (${decision.reason ?? 'limit'})`,
             false,
           );
         }
         quotaReserved = true;
+        quotaReservationId = decision.reservationId;
       }
 
       if (signal.aborted) {
@@ -602,7 +615,7 @@ export class AnimeArchiveWorker {
     } catch (error) {
       if (quotaReserved && !retainQuota) {
         try {
-          await this.quota.releaseMedia(job.destination.chatId, quotaBytes);
+          await this.quota.releaseMedia(job.destination.chatId, quotaBytes, quotaReservationId);
         } catch {
           throw new ArchiveEpisodeFailure(
             'Media quota rollback outcome unknown; automatic retry suppressed',

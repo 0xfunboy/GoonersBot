@@ -2,9 +2,9 @@
 
 > GENERATED FILE — update `src/telegram/handlers/commands/helpCatalog.ts` or the command registry, then run `pnpm docs:commands`.
 
-Static commands: **60**. Capability Forge may install additional dynamic commands at runtime; use `/capabilities` for built-in readiness and installed recipes.
+Static commands: **67**. Capability Forge may install additional dynamic commands at runtime; use `/capabilities` for built-in readiness and installed recipes.
 
-Access model: `admin` means group administrator **or** bot admin; `bot admin` means either a bootstrap/root handle from `ADMIN_HANDLES` or a runtime grant persisted by immutable Telegram user ID; `learn admin` means bot admin or an immutable local-development admin ID. Except for `/start`, `/tos`/`/terms`, and `/help`, commands also pass through the approval gate.
+Access model: `admin` means group administrator **or** bot admin; `bot admin` means either a bootstrap/root ID from `ADMIN_TELEGRAM_IDS` or a runtime grant persisted by immutable Telegram user ID; `learn admin` means bot admin or an immutable local-development admin ID. Except for `/start`, `/tos`/`/terms`, and `/help`, commands also pass through the approval gate.
 
 Anime note: `/anime` is the release/catalog command. AnimeUnity/HentaiSaturn availability, single-episode rehost, and current-season bulk rehost are natural-language `anime_archive` actions rather than separate slash commands. Archive delivery preserves the source and enforces one episode = one Telegram file.
 
@@ -13,6 +13,13 @@ Anime note: `/anime` is the release/catalog command. AnimeUnity/HentaiSaturn ava
 Riferimento completo dei comandi statici registrati da GoonersBot. Le sintassi e gli alias qui sotto sono generati dalla stessa codebase usata dal runtime.
 
 ### Chat e configurazione
+
+#### `/pannello`
+
+Controlla voce, media, memoria, automazioni e quote del gruppo.
+
+- **Accesso:** utente/chat approvata
+- **Alias registrati:** `/panel`
 
 #### `/start`
 
@@ -35,6 +42,13 @@ Crea una modalità custom per questa chat; il nome viene derivato dalla prima fr
 - **Accesso:** admin
 - **Alias registrati:** `/aggiungimodalita`
 
+#### `/agenda [vedi|ics|annulla]`
+
+In privato mostra i promemoria personali, esporta la prossima occorrenza in un file ICS o annulla.
+
+- **Accesso:** utente/chat approvata
+- **Alias registrati:** `/calendario`, `/calendar`
+
 #### `/autoengage`
 
 Attiva/disattiva le risposte spontanee quando il bot non viene menzionato direttamente; restano soggette alle quote della chat.
@@ -42,7 +56,7 @@ Attiva/disattiva le risposte spontanee quando il bot non viene menzionato dirett
 - **Accesso:** admin
 - **Alias registrati:** `/autointerventi`
 
-#### `/autopost`
+#### `/autopost [stato|orari|preferisci|escludi]`
 
 Attiva/disattiva i post autonomi periodici di news della chat (separato dalle immagini generate).
 
@@ -77,6 +91,13 @@ Apre il selettore lingua della chat. Le risposte localizzate seguono la lingua s
 - **Accesso:** admin
 - **Alias registrati:** `/lingua`
 
+#### `/lavori`
+
+Mostra gli ultimi otto lavori in background in questo topic. Apri i dettagli, metti in pausa, riprendi o annulla il lavoro selezionato.
+
+- **Accesso:** utente/chat approvata
+- **Alias registrati:** `/tasks`
+
 #### `/linkmedia`
 
 Attiva/disattiva il rehost automatico dei link media supportati pubblicati in chat. Non controlla l’archive anime, che ha un percorso separato.
@@ -84,7 +105,7 @@ Attiva/disattiva il rehost automatico dei link media supportati pubblicati in ch
 - **Accesso:** admin
 - **Alias registrati:** `/medialink`
 
-#### `/mode [info|list|edit ...]`
+#### `/mode [info|list|preview|undo|length|edit ...]`
 
 Apre la tastiera delle modalità (admin) oppure mostra e modifica le istruzioni: /mode info [nome], /mode list, /mode edit <nome> | <istruzioni> (admin).
 
@@ -130,21 +151,21 @@ Scade/cancella la memoria persistente del soggetto e dimentica anche il relativo
 
 #### `/cruciverba [nuova tema|1O parola|indizio|top|stop]`
 
-Cruciverba AI con griglia JPG, definizioni O/V e classifica.
+Cruciverba AI con griglia JPG, definizioni O/V e classifica. /c nuova --coop --auto · /c entra · /c esci · /c squadra.
 
 - **Accesso:** utente/chat approvata
 - **Alias registrati:** `/c`
 
-#### `/facts [@utente]`
+#### `/facts [@utente] [pagina]`
 
-Mostra la memoria persistente del soggetto. Senza argomento mostra la tua; leggere la memoria di un altro utente richiede admin.
+Mostra data, fonte, durata e ID dei ricordi di questo topic. Solo gli amministratori possono consultare la lore di un altro utente.
 
 - **Accesso:** utente/chat approvata
 - **Alias registrati:** `/fatti`, `/memory`, `/memoria`
 
 #### `/forget (in reply) | /forget <memoryId>`
 
-In reply dimentica la memoria derivata da quel messaggio; un utente può rimuovere la propria, un admin anche quella altrui. Gli admin possono anche passare un memoryId.
+Rispondi a un messaggio per dimenticarne i ricordi o usa l’ID di /facts per cancellarne uno. Per i ricordi altrui serve un amministratore.
 
 - **Accesso:** utente/chat approvata
 - **Alias registrati:** `/dimentica`, `/cancella`, `/scorda`
@@ -172,10 +193,24 @@ Mostra fino a 5 elementi di lore attiva più rilevanti per il gruppo.
 
 #### `/paroliere [lettera|parola|indizio|top|stop]`
 
-Gioco del Paroliere con parole AI non ripetitive, indizi e classifica.
+Gioco del Paroliere con parole AI non ripetitive, indizi e classifica. /p nuova --coop --auto · /p entra · /p esci · /p squadra.
 
 - **Accesso:** utente/chat approvata
 - **Alias registrati:** `/p`
+
+#### `/progetto [crea|rinomina|aggiungi|lista|cerca|rimuovi|elimina]`
+
+Un progetto personale per topic. Usa /progetto crea Titolo, poi rispondi a un messaggio tuo o del bot con /progetto aggiungi file 7g. Puoi scegliere messaggio, file, fonte, promemoria o risultato. Cerca per tipo, titolo o ID. Rimuovi con /progetto rimuovi ID. Salva solo i riferimenti.
+
+- **Accesso:** utente/chat approvata
+- **Alias registrati:** `/project`, `/proyecto`
+
+#### `/sessione [privata|normale|stato]`
+
+Attiva la modalità senza storico per te in questo topic. Solo testo diretto, nessuna memoria o strumento. Il messaggio passa al modello. Restano preferenza, ricevute tecniche e consumi.
+
+- **Accesso:** utente/chat approvata
+- **Alias registrati:** `/session`
 
 #### `/community`
 
@@ -214,9 +249,9 @@ Cerca e invia GIF animate, crea GIF rotanti da immagini (gif rotante) o converte
 - **Accesso:** utente/chat approvata
 - **Alias registrati:** `/g`
 
-#### `/news`
+#### `/news [anteprima|novità]`
 
-Forza subito un post su una notizia corrente presa dalle fonti RSS configurate, con il commento del bot e il link sorgente.
+Pubblica una notizia RSS con fonte. Anteprima lascia libero l’articolo. Novità riepiloga i post confermati nel topic.
 
 - **Accesso:** utente/chat approvata
 - **Alias registrati:** `/nuovo`, `/notizie`
@@ -227,6 +262,13 @@ Cerca il brano su YouTube (o usa un URL), estrae l’audio entro il limite confi
 
 - **Accesso:** utente/chat approvata
 - **Alias registrati:** `/suona`, `/riproduci`, `/reproduce`, `/music`, `/musica`, `/song`, `/brano`
+
+#### `/posta elenco|leggi|cerca|bozza|conferma|annulla`
+
+Leggi la posta o prepara una bozza privata. Conferma entro 10 minuti. Solo il titolare della casella.
+
+- **Accesso:** utente/chat approvata
+- **Alias registrati:** `/mail`
 
 #### `/sing <brano o URL> | reply + /sing`
 
@@ -242,6 +284,13 @@ Traduce il testo del messaggio citato nella lingua richiesta, rilevando automati
 - **Accesso:** utente/chat approvata
 - **Alias registrati:** `/traduci`, `/trad`, `/trans`
 
+#### `/trascrivi [it|en|es|auto] [txt|srt|vtt|mm:ss]`
+
+Rispondi a un vocale, audio o video fino a 20 MiB. Trascrizione locale con lingua e avviso di incertezza. I sottotitoli richiedono tempi reali. Solo in privato, /trascrivi remoto invia al fornitore esterno il tuo vocale originale.
+
+- **Accesso:** utente/chat approvata
+- **Alias registrati:** `/stt`, `/transcribe`
+
 #### `/vision + foto/video oppure in reply`
 
 Analizza una foto allegata/citata o un frame estratto da un video e restituisce la descrizione del modello vision.
@@ -251,7 +300,7 @@ Analizza una foto allegata/citata o un frame estratto da un video e restituisce 
 
 #### `/voice (in reply o da solo)`
 
-Trasforma testo in nota vocale TTS: in reply usa quel messaggio; senza reply usa l’ultimo messaggio disponibile nella chat.
+Trasforma testo in nota vocale TTS: in reply usa quel messaggio; senza reply usa l’ultimo messaggio disponibile nel topic.
 
 - **Accesso:** utente/chat approvata
 - **Alias registrati:** `/voce`
@@ -425,7 +474,7 @@ Admin diagnostics della memoria sociale: conteggi e lifecycle di facet, relazion
 
 #### `/unadmin @utente | reply + /unadmin`
 
-Bot-admin only. Revoca una grant runtime basata su Telegram ID. I root admin bootstrap definiti in ADMIN_HANDLES non sono revocabili da Telegram.
+Bot-admin only. Revoca una grant runtime basata su Telegram ID. I root admin bootstrap definiti in ADMIN_TELEGRAM_IDS non sono revocabili da Telegram.
 
 - **Accesso:** bot admin
 - **Alias registrati:** —
@@ -450,6 +499,13 @@ Complete reference for the static commands registered by GoonersBot. Syntax and 
 
 ### Chat & configuration
 
+#### `/panel`
+
+Check voice, media, memory, posting and group limits.
+
+- **Access:** approved user/chat
+- **Registered aliases:** `/panel`
+
 #### `/start`
 
 Wake GoonersBot in the current chat. Requires a group admin or configured bot admin.
@@ -471,6 +527,13 @@ Create a custom mode for this chat; its name is derived from the first sentence 
 - **Access:** admin
 - **Registered aliases:** `/aggiungimodalita`
 
+#### `/calendar [preview|ics|cancel]`
+
+In private chat, preview a reminder, export its next occurrence as ICS or cancel it.
+
+- **Access:** approved user/chat
+- **Registered aliases:** `/calendario`, `/calendar`
+
 #### `/autoengage`
 
 Toggle spontaneous replies when the bot is not directly addressed; group quotas still apply.
@@ -478,7 +541,7 @@ Toggle spontaneous replies when the bot is not directly addressed; group quotas 
 - **Access:** admin
 - **Registered aliases:** `/autointerventi`
 
-#### `/autopost`
+#### `/autopost [stato|orari|preferisci|escludi]`
 
 Toggle scheduled autonomous news posts for the chat (separate from generated images).
 
@@ -513,6 +576,13 @@ Open the chat-language picker. Localized responses follow the language stored fo
 - **Access:** admin
 - **Registered aliases:** `/lingua`
 
+#### `/tasks`
+
+Show your last eight background tasks in this topic. View details, pause, resume or cancel the selected task.
+
+- **Access:** approved user/chat
+- **Registered aliases:** `/tasks`
+
 #### `/linkmedia`
 
 Toggle automatic rehosting of supported media links posted in chat. Anime archive delivery uses a separate path.
@@ -520,7 +590,7 @@ Toggle automatic rehosting of supported media links posted in chat. Anime archiv
 - **Access:** admin
 - **Registered aliases:** `/medialink`
 
-#### `/mode [info|list|edit ...]`
+#### `/mode [info|list|preview|undo|length|edit ...]`
 
 Open the mode picker (admin), inspect instructions with /mode info [name] or /mode list, or update a custom mode with /mode edit <name> | <instructions> (admin).
 
@@ -566,21 +636,21 @@ Expire the subject’s durable memory and forget the related social profile too.
 
 #### `/cruciverba [new theme|1O word|hint|top|stop]`
 
-AI crossword with JPG grid, O/V clues and leaderboard.
+AI crossword with JPG grid, O/V clues and leaderboard. /c nuova --coop --auto · /c entra · /c esci · /c squadra.
 
 - **Access:** approved user/chat
 - **Registered aliases:** `/c`
 
-#### `/facts [@user]`
+#### `/facts [@user] [page]`
 
-Show durable memory for a subject. With no argument it shows yours; reading another user requires admin authority.
+Show date, source, retention and ID for memories in this topic. Only administrators can view another member’s lore.
 
 - **Access:** approved user/chat
 - **Registered aliases:** `/fatti`, `/memory`, `/memoria`
 
 #### `/forget (as reply) | /forget <memoryId>`
 
-As a reply, forget memory mined from that message; users can remove their own, admins can remove others. Admins may also pass a memoryId directly.
+Reply to forget memories from a message or pass an ID from /facts to erase one memory. Removing another person’s lore requires an administrator.
 
 - **Access:** approved user/chat
 - **Registered aliases:** `/dimentica`, `/cancella`, `/scorda`
@@ -608,10 +678,24 @@ Show up to 5 top active group-lore items.
 
 #### `/paroliere [letter|word|hint|top|stop]`
 
-Paroliere word game with non-repeating AI words, hints and leaderboard.
+Paroliere word game with non-repeating AI words, hints and leaderboard. /p nuova --coop --auto · /p entra · /p esci · /p squadra.
 
 - **Access:** approved user/chat
 - **Registered aliases:** `/p`
+
+#### `/project [new|rename|add|list|find|remove|delete]`
+
+One personal project per topic. Use /project new Title, then reply to your own message or the bot using /project add file 7d. Choose message, file, source, reminder or result. Search by type, title or ID. Use /project remove ID. Only references are stored.
+
+- **Access:** approved user/chat
+- **Registered aliases:** `/project`, `/proyecto`
+
+#### `/session [private|normal|status]`
+
+Turn off history for yourself in this topic. Direct text only, without memory or tools. The model receives your message. Settings, delivery receipts and usage counts remain.
+
+- **Access:** approved user/chat
+- **Registered aliases:** `/session`
 
 #### `/community`
 
@@ -650,9 +734,9 @@ Search and send animated GIFs, create spinning GIFs from images, or convert vide
 - **Access:** approved user/chat
 - **Registered aliases:** `/g`
 
-#### `/news`
+#### `/news [preview|novita]`
 
-Force a current-news post now from configured RSS sources, with the bot’s take and source link.
+Post a sourced RSS story, preview it or use novita for confirmed posts in this topic.
 
 - **Access:** approved user/chat
 - **Registered aliases:** `/nuovo`, `/notizie`
@@ -663,6 +747,13 @@ Search YouTube for the track (or use a URL), extract audio within the configured
 
 - **Access:** approved user/chat
 - **Registered aliases:** `/suona`, `/riproduci`, `/reproduce`, `/music`, `/musica`, `/song`, `/brano`
+
+#### `/mail elenco|leggi|cerca|bozza|conferma|annulla`
+
+Confirm or cancel a private draft within 10 minutes. Mailbox owner only.
+
+- **Access:** approved user/chat
+- **Registered aliases:** `/mail`
 
 #### `/sing <track or URL> | reply + /sing`
 
@@ -678,6 +769,13 @@ Translate the replied message into the requested language, auto-detecting the so
 - **Access:** approved user/chat
 - **Registered aliases:** `/traduci`, `/trad`, `/trans`
 
+#### `/transcribe [it|en|es|auto] [txt|srt|vtt|mm:ss]`
+
+Reply to a voice note, audio or video up to 20 MiB for a local transcript with language and uncertainty warnings. Subtitles require real timestamps. In private chat only, /transcribe remote sends your original voice note to the external provider.
+
+- **Access:** approved user/chat
+- **Registered aliases:** `/stt`, `/transcribe`
+
 #### `/vision + photo/video or as reply`
 
 Analyze an attached/replied photo or a frame extracted from video and return the vision-model description.
@@ -687,7 +785,7 @@ Analyze an attached/replied photo or a frame extracted from video and return the
 
 #### `/voice (as reply or alone)`
 
-Turn text into a TTS voice note: as a reply it voices that message; alone it uses the latest available chat message.
+Turn text into a TTS voice note: as a reply it voices that message; alone it uses the latest available message in this topic.
 
 - **Access:** approved user/chat
 - **Registered aliases:** `/voce`
@@ -861,7 +959,7 @@ Admin social-memory diagnostics: counts/lifecycle for facets, relationships, jok
 
 #### `/unadmin @user | reply + /unadmin`
 
-Bot-admin only. Revoke a runtime Telegram-ID grant. Bootstrap root admins from ADMIN_HANDLES cannot be revoked from Telegram.
+Bot-admin only. Revoke a runtime Telegram-ID grant. Bootstrap root admins from ADMIN_TELEGRAM_IDS cannot be revoked from Telegram.
 
 - **Access:** bot admin
 - **Registered aliases:** —
@@ -886,6 +984,13 @@ Referencia completa de los comandos estáticos registrados por GoonersBot. La si
 
 ### Chat y configuración
 
+#### `/panel`
+
+Consulta voz, multimedia, memoria, automatizaciones y límites del grupo.
+
+- **Acceso:** usuario/chat aprobado
+- **Alias registrados:** `/panel`
+
 #### `/start`
 
 Reactiva GoonersBot en el chat actual. Requiere un admin del grupo o un admin del bot configurado.
@@ -907,6 +1012,13 @@ Crea un modo personalizado para este chat; el nombre se deriva de la primera fra
 - **Acceso:** admin
 - **Alias registrados:** `/aggiungimodalita`
 
+#### `/agenda [preview|ics|cancel]`
+
+En privado consulta un recordatorio, exporta la próxima fecha en ICS o cancélalo.
+
+- **Acceso:** usuario/chat aprobado
+- **Alias registrados:** `/calendario`, `/calendar`
+
 #### `/autoengage`
 
 Activa/desactiva respuestas espontáneas cuando el bot no es mencionado directamente; siguen sujetas a las cuotas del chat.
@@ -914,7 +1026,7 @@ Activa/desactiva respuestas espontáneas cuando el bot no es mencionado directam
 - **Acceso:** admin
 - **Alias registrados:** `/autointerventi`
 
-#### `/autopost`
+#### `/autopost [stato|orari|preferisci|escludi]`
 
 Activa/desactiva las publicaciones autónomas de noticias del chat (separado de las imágenes generadas).
 
@@ -949,6 +1061,13 @@ Abre el selector de idioma del chat. Las respuestas localizadas usan el idioma g
 - **Acceso:** admin
 - **Alias registrados:** `/lingua`
 
+#### `/lavori`
+
+Muestra tus ocho tareas recientes en segundo plano en este tema. Consulta los detalles, pausa, reanuda o cancela la tarea seleccionada.
+
+- **Acceso:** usuario/chat aprobado
+- **Alias registrados:** `/tasks`
+
 #### `/linkmedia`
 
 Activa/desactiva la resubida automática de enlaces multimedia compatibles publicados en el chat. El archivo de anime usa una ruta separada.
@@ -956,7 +1075,7 @@ Activa/desactiva la resubida automática de enlaces multimedia compatibles publi
 - **Acceso:** admin
 - **Alias registrados:** `/medialink`
 
-#### `/mode [info|list|edit ...]`
+#### `/mode [info|list|preview|undo|length|edit ...]`
 
 Abre el selector de modos (admin), muestra instrucciones con /mode info [nombre] o /mode list, o edita un modo con /mode edit <nombre> | <instrucciones> (admin).
 
@@ -1002,21 +1121,21 @@ Caduca/borra la memoria persistente del sujeto y también olvida su perfil socia
 
 #### `/cruciverba [nueva tema|1O palabra|pista|top|stop]`
 
-Crucigrama IA con cuadrícula JPG, pistas O/V y ranking.
+Crucigrama IA con cuadrícula JPG, pistas O/V y ranking. /c nuova --coop --auto · /c entra · /c esci · /c squadra.
 
 - **Acceso:** usuario/chat aprobado
 - **Alias registrados:** `/c`
 
-#### `/facts [@usuario]`
+#### `/facts [@usuario] [página]`
 
-Muestra la memoria persistente del sujeto. Sin argumento muestra la tuya; leer la de otro usuario requiere permisos de admin.
+Muestra fecha, origen, duración e ID de recuerdos en este tema. Solo los administradores pueden consultar datos de otro usuario.
 
 - **Acceso:** usuario/chat aprobado
 - **Alias registrados:** `/fatti`, `/memory`, `/memoria`
 
 #### `/forget (en respuesta) | /forget <memoryId>`
 
-Como respuesta, olvida la memoria extraída de ese mensaje; cada usuario puede borrar la suya y los admins la de otros. Los admins también pueden pasar un memoryId.
+Responde a un mensaje o indica un ID de /facts para borrar un recuerdo. Para datos de otros se requiere un administrador.
 
 - **Acceso:** usuario/chat aprobado
 - **Alias registrados:** `/dimentica`, `/cancella`, `/scorda`
@@ -1044,10 +1163,24 @@ Muestra hasta 5 elementos principales de lore activa del grupo.
 
 #### `/paroliere [letra|palabra|pista|top|stop]`
 
-Juego Paroliere con palabras IA sin repetir, pistas y ranking.
+Juego Paroliere con palabras IA sin repetir, pistas y ranking. /p nuova --coop --auto · /p entra · /p esci · /p squadra.
 
 - **Acceso:** usuario/chat aprobado
 - **Alias registrados:** `/p`
+
+#### `/proyecto [crear|renombrar|añadir|lista|buscar|quitar|eliminar]`
+
+Un proyecto personal por tema. Usa /proyecto crear Título y responde a un mensaje tuyo o del bot con /proyecto añadir archivo 7d. Puedes guardar referencias a mensajes, archivos, fuentes, recordatorios o resultados. Busca por tipo, título o ID. Usa /proyecto quitar ID.
+
+- **Acceso:** usuario/chat aprobado
+- **Alias registrados:** `/project`, `/proyecto`
+
+#### `/session [private|normal|status]`
+
+Desactiva el historial solo para ti en este tema. El modelo recibe el texto directo sin memoria ni herramientas. Se conservan ajustes, recibos técnicos y consumo.
+
+- **Acceso:** usuario/chat aprobado
+- **Alias registrados:** `/session`
 
 #### `/community`
 
@@ -1086,9 +1219,9 @@ Busca y envía GIFs animados, crea GIFs rotatorios desde imágenes o convierte v
 - **Acceso:** usuario/chat aprobado
 - **Alias registrados:** `/g`
 
-#### `/news`
+#### `/news [preview|novita]`
 
-Fuerza ahora una publicación sobre una noticia actual tomada de las fuentes RSS configuradas, con comentario del bot y enlace de origen.
+Publica una noticia RSS con fuente, previsualízala o usa novita para ver las noticias de este tema.
 
 - **Acceso:** usuario/chat aprobado
 - **Alias registrados:** `/nuovo`, `/notizie`
@@ -1099,6 +1232,13 @@ Busca la canción en YouTube (o usa una URL), extrae el audio dentro del límite
 
 - **Acceso:** usuario/chat aprobado
 - **Alias registrados:** `/suona`, `/riproduci`, `/reproduce`, `/music`, `/musica`, `/song`, `/brano`
+
+#### `/posta elenco|leggi|cerca|bozza|conferma|annulla`
+
+Confirma o cancela un borrador privado en 10 minutos. Solo el titular del buzón.
+
+- **Acceso:** usuario/chat aprobado
+- **Alias registrados:** `/mail`
 
 #### `/sing <canción o URL> | respuesta + /sing`
 
@@ -1114,6 +1254,13 @@ Traduce el mensaje citado al idioma pedido, detectando automáticamente el idiom
 - **Acceso:** usuario/chat aprobado
 - **Alias registrados:** `/traduci`, `/trad`, `/trans`
 
+#### `/stt [it|en|es|auto] [txt|srt|vtt|mm:ss]`
+
+Responde a un audio o vídeo de hasta 20 MiB para una transcripción local con idioma y avisos de incertidumbre. Los subtítulos requieren tiempos reales. Solo en privado, /stt remoto envía tu mensaje de voz original al proveedor externo.
+
+- **Acceso:** usuario/chat aprobado
+- **Alias registrados:** `/stt`, `/transcribe`
+
 #### `/vision + foto/vídeo o en respuesta`
 
 Analiza una foto adjunta/citada o un fotograma extraído de un vídeo y devuelve la descripción del modelo de visión.
@@ -1123,7 +1270,7 @@ Analiza una foto adjunta/citada o un fotograma extraído de un vídeo y devuelve
 
 #### `/voice (en respuesta o solo)`
 
-Convierte texto en nota de voz TTS: como respuesta usa ese mensaje; solo usa el último mensaje disponible del chat.
+Convierte texto en nota de voz TTS: como respuesta usa ese mensaje; solo usa el último mensaje disponible del tema.
 
 - **Acceso:** usuario/chat aprobado
 - **Alias registrados:** `/voce`
@@ -1297,7 +1444,7 @@ Diagnóstico admin de memoria social: conteos/lifecycle de facets, relaciones, b
 
 #### `/unadmin @usuario | respuesta + /unadmin`
 
-Solo admin del bot. Revoca un permiso runtime basado en Telegram ID. Los root admins bootstrap de ADMIN_HANDLES no pueden revocarse desde Telegram.
+Solo admin del bot. Revoca un permiso runtime basado en Telegram ID. Los root admins bootstrap de ADMIN_TELEGRAM_IDS no pueden revocarse desde Telegram.
 
 - **Acceso:** admin del bot
 - **Alias registrados:** —

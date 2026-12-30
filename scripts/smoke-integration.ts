@@ -5,6 +5,7 @@
  * (no Telegram transport). Run: pnpm tsx scripts/smoke-integration.ts
  */
 import { loadConfig } from '../src/config/index.js';
+import { createMiningLLMProvider } from '../src/providers/llm/factory.js';
 import { createLLMProvider } from '../src/providers/llm/index.js';
 import { Storage } from '../src/storage/index.js';
 import { Services } from '../src/services/index.js';
@@ -25,10 +26,12 @@ function check(name: string, cond: boolean, extra = ''): void {
 
 async function main(): Promise<void> {
   const config = loadConfig();
+  if (!/^goonerbot_(?:smoke|test)_[a-z0-9_]+$/.test(config.env.MONGO_DB))
+    throw new Error('Use an isolated MONGO_DB=goonerbot_smoke_<run> database');
   const storage = await Storage.connect(config.env);
   await storage.ensureIndexes();
   const llm = createLLMProvider(config.llm, config.embeddings);
-  const services = new Services(config, storage, llm);
+  const services = new Services(config, storage, llm, createMiningLLMProvider(config.miningLlm));
 
   const chatId = -100999000001; // synthetic test chat
   const person: Person = { telegramId: 4242, userHandle: '@gooner_tester', firstName: 'Tester' };
@@ -43,7 +46,7 @@ async function main(): Promise<void> {
 
   // clean slate
   await storage.messages.reset(chatId);
-  await services.facts.clearForUser(chatId, person.userHandle);
+  await services.lore.expireForSubject(chatId, person.userHandle);
 
   console.log('\n[1] LLM provider');
   check('capabilities.chat', llm.capabilities.chat, `model=${config.llm.model}`);
@@ -85,12 +88,6 @@ async function main(): Promise<void> {
     `shouldReply=${score.shouldReply} conf=${score.confidence}`,
   );
 
-  const facts = await llm.extractFacts({
-    context: '@bob said: I am the resident doom-metal DJ and I run the Friday raid.',
-    existingFacts: [],
-  });
-  check('extractFacts returns array', Array.isArray(facts), `${facts.length} facts`);
-
   console.log('\n[2] Storage round-trips');
   await services.initializeContext(person, context);
   const chatDoc = await storage.chats.get(chatId);
@@ -107,23 +104,22 @@ async function main(): Promise<void> {
   const added = await services.modes.add(chatId, 'Pirate. talk like a pirate', person.userHandle);
   check('add custom mode', added === 'Pirate', String(added));
 
-  const factOk = await services.facts.addManualFact(
-    chatId,
-    '@bob',
-    'is the meme lord',
-    person.userHandle,
+  const manual = (text: string) =>
+    services.lore.addManual({
+      chatId,
+      subjectHandle: '@bob',
+      text,
+      createdByHandle: '@bob',
+      category: 'role',
+      source: 'self_declared',
+    });
+  const fact = 'is the meme lord';
+  check('manual memory', Boolean(await manual(fact)));
+  check(
+    'memory persisted',
+    (await services.lore.listForSubject(chatId, '@bob')).some((row) => row.text === fact),
   );
-  check('addManualFact', factOk);
-  const bobFacts = await services.facts.getForUser(chatId, '@bob');
-  check('getForUser fact persisted', bobFacts.includes('is the meme lord'));
-  const sensitive = await services.facts.addManualFact(
-    chatId,
-    '@bob',
-    'his password is hunter2',
-    person.userHandle,
-  );
-  check('sensitive fact rejected', sensitive === false);
-
+  check('sensitive memory rejected', !(await manual('his password is fixture-only')));
   await services.conversation.addUserMessage(chatId, '@bob', {
     messageText: 'gm gooners',
     timestamp: new Date(),
@@ -162,11 +158,11 @@ async function main(): Promise<void> {
   await services.bans.unban('@perma');
   check('unban', (await services.bans.isBanned('@perma')) === false);
 
-  await services.terms.accept(person.userHandle);
-  check('terms accept', await services.terms.hasAccepted(person.userHandle));
-  await services.terms.decline(person.userHandle);
-  check('terms decline', await services.terms.hasDeclined(person.userHandle));
-  await services.terms.accept(person.userHandle);
+  await services.terms.accept(person.userHandle, person.telegramId);
+  check('terms accept', await services.terms.hasAccepted(person.userHandle, person.telegramId));
+  await services.terms.decline(person.userHandle, person.telegramId);
+  check('terms decline', await services.terms.hasDeclined(person.userHandle, person.telegramId));
+  await services.terms.accept(person.userHandle, person.telegramId);
 
   console.log('\n[3] Brain reply pipeline end-to-end (real LLM)');
   await storage.chats.startChat(chatId);
@@ -184,6 +180,7 @@ async function main(): Promise<void> {
     modeDescription: active?.description ?? 'natural participant',
     nsfwEnabled: false,
     recentBotReplies: [],
+    allowVision: false,
   });
   check('reply produced text', result.text.length > 0, JSON.stringify(result.text.slice(0, 120)));
   check('scene analyzed', Boolean(result.scene), `intent=${result.scene.userIntent}`);
@@ -255,6 +252,7 @@ async function main(): Promise<void> {
       nsfwModel: router.nsfwModel,
       allowRefusalFallback: false,
       recentBotReplies: [],
+      allowVision: false,
     });
     const out = ngOut.text;
     check(

@@ -9,8 +9,11 @@ function estimateTokens(text: string): number {
 export class UsageService {
   constructor(private readonly storage: Storage) {}
 
-  ensure(handle: string): Promise<void> {
-    return this.storage.usage.ensureAndMaybeReset(handle);
+  ensure(handle: string, telegramId?: number): Promise<void> {
+    return this.storage.usage.ensureAndMaybeReset(
+      handle,
+      telegramId ? () => this.storage.users.listAliasesByTelegramId(telegramId) : undefined,
+    );
   }
 
   /**

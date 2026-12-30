@@ -50,7 +50,7 @@ export const adminCommand: CommandSpec = {
     const result = await input.services.permissions.grantBotAdmin(target.person, input.person);
     if (result === 'root') {
       return {
-        rawText: `${target.person.userHandle} è già un root bot-admin configurato in ADMIN_HANDLES.`,
+        rawText: `${target.person.userHandle} è già un root bot-admin configurato in ADMIN_TELEGRAM_IDS.`,
         textFormat: 'plain',
       };
     }
@@ -79,14 +79,14 @@ export const unadminCommand: CommandSpec = {
     if (!target) {
       return {
         rawText:
-          'Uso: reply a un messaggio + /unadmin, oppure /unadmin @username. I root admin da ADMIN_HANDLES non sono revocabili da Telegram.',
+          'Uso: reply a un messaggio + /unadmin, oppure /unadmin @username. I root admin da ADMIN_TELEGRAM_IDS non sono revocabili da Telegram.',
         textFormat: 'plain',
       };
     }
     const result = await input.services.permissions.revokeBotAdmin(target.person);
     if (result === 'root') {
       return {
-        rawText: `${target.person.userHandle} è un root bot-admin da ADMIN_HANDLES: non si revoca da Telegram.`,
+        rawText: `${target.person.userHandle} è un root bot-admin da ADMIN_TELEGRAM_IDS: non si revoca da Telegram.`,
         textFormat: 'plain',
       };
     }
@@ -103,7 +103,7 @@ export const unadminCommand: CommandSpec = {
   },
 };
 
-/** /admins - show immutable runtime grants plus non-revocable bootstrap handles. */
+/** /admins - show immutable runtime grants plus non-revocable bootstrap IDs. */
 export const adminsCommand: CommandSpec = {
   command: 'admins',
   permissions: ['bot_admin', 'not_banned'],
@@ -111,10 +111,10 @@ export const adminsCommand: CommandSpec = {
   priority: Priority.ADMIN,
   adminOnly: true,
   async handle({ services }) {
-    const root = services.config.env.ADMIN_HANDLES ?? [];
+    const root = services.config.env.ADMIN_TELEGRAM_IDS ?? [];
     const runtime = await services.permissions.listRuntimeBotAdmins();
     const lines = ['Bot admins'];
-    lines.push('Bootstrap/root (ADMIN_HANDLES):');
+    lines.push('Bootstrap/root (ADMIN_TELEGRAM_IDS):');
     lines.push(...(root.length > 0 ? root.map((handle) => `• ${handle}`) : ['• nessuno']));
     lines.push('', 'Runtime, persistiti per Telegram ID:');
     lines.push(

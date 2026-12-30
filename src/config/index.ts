@@ -12,6 +12,8 @@ export * from './i18n.js';
  * Nothing here is hardcoded into business logic - these are config defaults only.
  */
 export interface LLMConfig {
+  /** Economy model imposed at the shared foreground boundary, including internal JSON turns. */
+  freeModel?: string;
   provider: LLMProviderName;
   baseUrl: string;
   apiKey: string | undefined;
@@ -146,6 +148,7 @@ export function resolveLLMConfig(env: Env): LLMConfig {
       baseUrl,
       apiKey: env.DEEPSEEK_API_KEY ?? env.LLM_API_KEY,
       model: env.DEEPSEEK_MODEL ?? env.LLM_MODEL,
+      freeModel: env.FREE_LLM_MODEL,
       visionModel: env.LLM_VISION_MODEL,
       visionBaseUrl: env.LLM_VISION_BASE_URL,
       visionEndpointUrl: env.LLM_VISION_ENDPOINT_URL,
@@ -168,6 +171,7 @@ export function resolveLLMConfig(env: Env): LLMConfig {
     baseUrl,
     apiKey: env.LLM_API_KEY,
     model: env.LLM_MODEL,
+    freeModel: env.FREE_LLM_MODEL,
     visionModel: env.LLM_VISION_MODEL,
     visionBaseUrl: env.LLM_VISION_BASE_URL,
     visionEndpointUrl: env.LLM_VISION_ENDPOINT_URL,
@@ -877,6 +881,7 @@ export function resolveLinkMediaConfig(env: Env): LinkMediaConfig {
 }
 
 export interface EmailConfig {
+  ownerTelegramId: number | undefined;
   enabled: boolean;
   canReceive: boolean;
   canSend: boolean;
@@ -909,10 +914,17 @@ export function resolveEmailConfig(env: Env): EmailConfig {
   const smtpHost = env.EMAIL_SMTP_HOST?.trim() || undefined;
   const smtpUser = env.EMAIL_SMTP_USER?.trim() || address;
   const smtpPass = env.EMAIL_SMTP_PASS;
-  const canReceive = Boolean(env.EMAIL_ENABLED && address && imapHost && imapUser && imapPass);
-  const canSend = Boolean(env.EMAIL_ENABLED && address && smtpHost && smtpUser && smtpPass);
+  const ownerTelegramId = env.EMAIL_OWNER_TELEGRAM_ID;
+  const authorized = Boolean(
+    env.EMAIL_ENABLED &&
+    ownerTelegramId &&
+    (!env.EMAIL_AUDIT_CHAT_ID || env.EMAIL_AUDIT_CHAT_ID === ownerTelegramId),
+  );
+  const canReceive = Boolean(authorized && address && imapHost && imapUser && imapPass);
+  const canSend = Boolean(authorized && address && smtpHost && smtpUser && smtpPass);
   return {
-    enabled: Boolean(env.EMAIL_ENABLED && address && (canReceive || canSend)),
+    ownerTelegramId,
+    enabled: Boolean(authorized && address && (canReceive || canSend)),
     canReceive,
     canSend,
     address,

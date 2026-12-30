@@ -182,7 +182,7 @@ function fakeCatalog(overrides: Partial<AnimeCatalogService> = {}): AnimeCatalog
 const FRIEREN = series('154587', 'Frieren', 8);
 
 const archiveAvailability = (episodeNumber: number): AnimeReleaseAvailabilityResolver =>
-  vi.fn(async () => ({
+  vi.fn<AnimeReleaseAvailabilityResolver>(async () => ({
     series: {
       source: 'animeunity',
       sourceId: 'au-frieren',
@@ -369,7 +369,7 @@ describe('runAnimeReleaseJob', () => {
     const catalog = fakeCatalog({
       getPersisted: vi.fn(async () => series('154587', 'Frieren', 9)),
     });
-    const notify = vi.fn(async () => true);
+    const notify = vi.fn(async (_notice: { chatId: number }) => true);
 
     const result = await runAnimeReleaseJob(
       config(),
@@ -393,7 +393,7 @@ describe('runAnimeReleaseJob', () => {
     const catalog = fakeCatalog({
       getPersisted: vi.fn(async () => series('154587', 'Frieren', 7)),
     });
-    const notify = vi.fn(async () => true);
+    const notify = vi.fn(async (_notice: { chatId: number }) => true);
 
     const seeded = await runAnimeReleaseJob(
       config(),
@@ -451,7 +451,7 @@ describe('runAnimeReleaseJob', () => {
     const catalog = fakeCatalog({
       getPersisted: vi.fn(async () => series('154587', 'Frieren', 9)),
     });
-    const notify = vi.fn(async () => true);
+    const notify = vi.fn(async (_notice: { chatId: number }) => true);
 
     await runAnimeReleaseJob(
       config(),
@@ -602,7 +602,7 @@ describe('runAnimeReleaseJob', () => {
     const catalog = fakeCatalog({
       getPersisted: vi.fn(async () => series('154587', 'Frieren', 9)),
     });
-    const notify = vi.fn(async () => true);
+    const notify = vi.fn(async (_notice: { chatId: number }) => true);
 
     await runAnimeReleaseJob(
       config(),
@@ -675,7 +675,7 @@ describe('runAnimeReleaseJob', () => {
         throw new Error('catalog cache unavailable');
       }),
     });
-    const notify = vi.fn(async () => true);
+    const notify = vi.fn(async (_notice: { chatId: number }) => true);
 
     const result = await runAnimeReleaseJob(
       config(),
@@ -696,7 +696,7 @@ describe('runAnimeReleaseJob', () => {
     const catalog = fakeCatalog({
       getPersisted: vi.fn(async () => series('154587', 'Frieren')),
     });
-    const notify = vi.fn(async () => true);
+    const notify = vi.fn(async (_notice: { chatId: number }) => true);
 
     await runAnimeReleaseJob(
       config(),

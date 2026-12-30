@@ -1728,52 +1728,44 @@ export class AnimeArchiveJobsRepo {
   /** Pause a running job when Telegram media quota is exhausted; will auto-resume after resetAt. */
   async pauseJobForQuota(
     id: string,
+    episodeId: string,
+    workerId: string,
+    claimCount: number,
     resumeAt: Date,
     reason: string,
     now: Date = new Date(),
   ): Promise<AnimeArchiveJobDoc | null> {
     return this.col.findOneAndUpdate(
-      { id, state: 'running' },
-      [
-        {
-          $set: {
-            episodes: {
-              $map: {
-                input: '$episodes',
-                as: 'episode',
-                in: {
-                  $cond: [
-                    { $eq: ['$$episode.status', 'running'] },
-                    {
-                      $mergeObjects: [
-                        '$$episode',
-                        {
-                          status: 'pending',
-                          deliveryToken: null,
-                          deliveryStartedAt: null,
-                          deliveryOutcomeUnknown: false,
-                          failureReason: reason,
-                          startedAt: null,
-                          completedAt: null,
-                          updatedAt: now,
-                        },
-                      ],
-                    },
-                    '$$episode',
-                  ],
-                },
-              },
-            },
-            state: 'queued',
-            paused: true,
-            leaseOwner: null,
-            leaseExpiresAt: resumeAt,
-            leaseRenewedAt: null,
-            updatedAt: now,
+      {
+        ...activeEpisodeFilter(id, episodeId, workerId, now),
+        claimCount,
+        episodes: {
+          $elemMatch: {
+            id: episodeId,
+            status: 'running',
+            receipt: null,
+            deliveryToken: null,
+            deliveryOutcomeUnknown: { $ne: true },
           },
         },
-      ],
-      { returnDocument: 'after' },
+        $nor: [{ episodes: { $elemMatch: { id: { $ne: episodeId }, status: 'running' } } }],
+      },
+      {
+        $set: {
+          'episodes.$.status': 'pending',
+          'episodes.$.failureReason': reason,
+          'episodes.$.startedAt': null,
+          'episodes.$.updatedAt': now,
+          state: 'queued',
+          paused: true,
+          leaseOwner: null,
+          leaseExpiresAt: resumeAt,
+          leaseRenewedAt: null,
+          updatedAt: now,
+        },
+        $inc: { 'episodes.$.attempts': -1 },
+      },
+      { returnDocument: 'after', writeConcern: DURABLE_DELIVERY_WRITE_CONCERN },
     );
   }
 

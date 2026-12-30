@@ -5,7 +5,15 @@ import type { CommandSpec } from '../types.js';
 import { Priority } from '../types.js';
 import { DELETE_MODE_CALLBACK, SET_MODE_CALLBACK, modesKeyboard } from '../shared.js';
 
-const INFO_SUBCOMMANDS = new Set(['info', 'show', 'inspect', 'mostra', 'dettagli']);
+const INFO_SUBCOMMANDS = new Set([
+  'preview',
+  'anteprima',
+  'info',
+  'show',
+  'inspect',
+  'mostra',
+  'dettagli',
+]);
 const LIST_SUBCOMMANDS = new Set(['list', 'lista', 'all', 'tutti']);
 const EDIT_SUBCOMMANDS = new Set(['edit', 'update', 'modifica', 'setdesc']);
 
@@ -110,6 +118,31 @@ export const modeCommand: CommandSpec = {
     const sub = (args[0] ?? '').toLowerCase();
     const lang = (await services.getLanguage?.(context.chatId)) ?? 'italian';
 
+    if (['undo', 'ripristina', 'lunghezza', 'length'].includes(sub)) {
+      if (!(context.isGroupAdmin || services.permissions.isBotAdminPerson(person)))
+        return { text: 'mode_admin_only' };
+      if (sub === 'lunghezza' || sub === 'length') {
+        const limit = args[1] === 'auto' ? 0 : Number(args[1]);
+        if (!Number.isInteger(limit) || (args[1] !== 'auto' && (limit < 120 || limit > 3500)))
+          return { rawText: 'Usa /mode lunghezza 120–3500 oppure /mode lunghezza auto.' };
+        await services.storage.chats.setReplyLimit(context.chatId, context.threadId ?? null, limit);
+        return {
+          rawText: limit
+            ? `Obiettivo per questo topic · fino a ${limit} caratteri per risposta.`
+            : 'Lunghezza automatica ripristinata.',
+        };
+      }
+      const current = await services.modes.getActive(context.chatId);
+      const old = current?.previousModeId;
+      if (!old || !(await services.modes.setActive(context.chatId, old, person.userHandle)))
+        return { rawText: 'Nessuna modalità precedente disponibile.' };
+      return {
+        rawText:
+          'Modalità ripristinata · ' +
+          ((await services.modes.getNameById(context.chatId, old)) ?? 'Default'),
+        textFormat: 'plain',
+      };
+    }
     if (LIST_SUBCOMMANDS.has(sub)) {
       const items = await services.modes.list(context.chatId);
       if (items.length === 0) return { text: 'mode_not_found', vars: { mode_name: 'Default' } };

@@ -118,7 +118,7 @@ describe('command dispatch accounting', () => {
     await runCommand(ctx, meteredCommand(handle), deps);
 
     expect(deps.services.usage.isUnderLimit).toHaveBeenCalledWith(
-      '@alice',
+      'telegram:7',
       '/meter hello world',
       false,
       false,
@@ -132,7 +132,7 @@ describe('command dispatch accounting', () => {
     expect(deps.services.quota.recordLlmTokens).toHaveBeenCalledWith(-100, 20, 0);
     expect(deps.services.usage.record).toHaveBeenCalledWith(
       expect.objectContaining({
-        handle: '@alice',
+        handle: 'telegram:7',
         chatId: -100,
         provider: 'test-llm',
         model: 'economy-model',
@@ -142,6 +142,31 @@ describe('command dispatch accounting', () => {
       }),
     );
     expect(handle).toHaveBeenCalledOnce();
+  });
+
+  it('keeps a local news digest outside model quota while preserving approval and consent', async () => {
+    const ctx = telegramContext();
+    ctx.message!.text = '/news novità';
+    const deps = dispatchDeps();
+    const handle = vi.fn().mockResolvedValue({ rawText: 'summary' });
+    await runCommand(ctx, { ...meteredCommand(handle), command: 'news' }, deps);
+    expect(deps.services.terms.hasAccepted).toHaveBeenCalledOnce();
+    expect(deps.services.isApproved).toHaveBeenCalledOnce();
+    expect(deps.services.quota.admitConversation).not.toHaveBeenCalled();
+    expect(handle).toHaveBeenCalledOnce();
+  });
+
+  it('does not send a spurious generation error when the news receipt is lost', async () => {
+    const ctx = telegramContext();
+    const deps = dispatchDeps();
+    const release = vi.fn();
+    const handle = vi
+      .fn()
+      .mockResolvedValue({ rawText: 'news', newsDelivery: { begin: async () => true, release } });
+    vi.mocked(ctx.reply).mockRejectedValueOnce(new Error('lost response'));
+    await runCommand(ctx, meteredCommand(handle), deps);
+    expect(ctx.reply).toHaveBeenCalledOnce();
+    expect(release).not.toHaveBeenCalled();
   });
 
   it('rejects an over-limit command before group admission or handler work', async () => {
@@ -159,7 +184,7 @@ describe('command dispatch accounting', () => {
 
     expect(handle).not.toHaveBeenCalled();
     expect(deps.services.quota.admitConversation).not.toHaveBeenCalled();
-    expect(deps.services.usage.getLimit).toHaveBeenCalledWith('@alice');
+    expect(deps.services.usage.getLimit).toHaveBeenCalledWith('telegram:7');
     expect(ctx.reply).toHaveBeenCalledWith(
       'usage_limit_exceeded',
       expect.objectContaining({ parse_mode: 'HTML' }),
@@ -338,3 +363,32 @@ describe('callback approval gate', () => {
     expect(deps.services.initializeContext).not.toHaveBeenCalled();
   });
 });
+
+it.each(['permissions', 'personal', 'group'] as const)(
+  'does not request Telegram media when %s admission fails',
+  async (gate) => {
+    const ctx = telegramContext();
+    const getFile = vi.fn().mockRejectedValue(new Error('unexpected download'));
+    Object.assign(ctx.api, { getFile });
+    Object.assign(ctx.message!, {
+      text: '/trascrivi',
+      reply_to_message: {
+        message_id: 1,
+        voice: { file_id: 'v', duration: 4, file_unique_id: 'v1' },
+      },
+    });
+    const handle = vi.fn();
+    const deps = dispatchDeps();
+    if (gate === 'permissions')
+      vi.mocked(deps.services.permissions.checkAll).mockResolvedValue(false);
+    if (gate === 'personal') vi.mocked(deps.services.usage.isUnderLimit).mockResolvedValue(false);
+    if (gate === 'group')
+      vi.mocked(deps.services.quota.admitConversation).mockResolvedValue({
+        allowed: false,
+        reason: 'user_cooldown',
+      });
+    await runCommand(ctx, { ...meteredCommand(handle), command: 'trascrivi' }, deps);
+    expect(getFile).not.toHaveBeenCalled();
+    expect(handle).not.toHaveBeenCalled();
+  },
+);

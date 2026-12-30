@@ -23,7 +23,13 @@ export const videoCommand: CommandSpec = {
   priority: Priority.DEFAULT,
   quotaConversation: true,
   async handle({ services, context, person, args }: HandlerInput): Promise<CommandResponse | null> {
-    return generateVideo(services, context.chatId, args.join(' ').trim(), person.userHandle);
+    return generateVideo(
+      services,
+      context.chatId,
+      args.join(' ').trim(),
+      person.userHandle,
+      context.threadId ?? null,
+    );
   },
 };
 
@@ -33,6 +39,7 @@ export async function generateVideo(
   chatId: number,
   prompt: string,
   creatorHandle?: string,
+  topicId: number | null = null,
 ): Promise<CommandResponse> {
   if (!prompt) return { text: 'video_needs_prompt' };
   if (containsMinorMediaReference(prompt)) return { text: 'image_minor_refused' };
@@ -57,7 +64,7 @@ export async function generateVideo(
         maxMembers: 10,
         maxJokes: 2,
       }),
-      services.conversation.getRecent(chatId),
+      services.conversation.getRecent(chatId, undefined, topicId),
       services.modelForChat(chatId),
     ]);
     const socialContext = renderSocialContext(social);

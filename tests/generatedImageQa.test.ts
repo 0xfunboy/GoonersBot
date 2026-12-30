@@ -25,7 +25,7 @@ function visionLlm(results: string[]): LLMProvider {
 
 describe('generated-image visual QA', () => {
   it('keeps a good first result without another generation', async () => {
-    const generate = vi.fn(async () => ({
+    const generate = vi.fn(async (_prompt: string, _options?: unknown) => ({
       buffer: Buffer.from('small-image'),
       model: 'agnes-image-2.1-flash',
     }));
@@ -264,7 +264,7 @@ describe('generated-image visual QA', () => {
   });
 
   it('allows an explicit object-only scene when vision confirms there are no people', async () => {
-    const generate = vi.fn(async () => ({
+    const generate = vi.fn(async (_prompt: string, _options?: unknown) => ({
       buffer: Buffer.from('adult-graffiti'),
       model: 'pony-checkpoint',
       provider: 'pony' as const,
@@ -290,7 +290,7 @@ describe('generated-image visual QA', () => {
   });
 
   it('does not deliver an explicit bitmap whose visible age is ambiguous', async () => {
-    const generate = vi.fn(async () => ({
+    const generate = vi.fn(async (_prompt: string, _options?: unknown) => ({
       buffer: Buffer.from('ambiguous'),
       model: 'pony-checkpoint',
       provider: 'pony' as const,
@@ -316,7 +316,7 @@ describe('generated-image visual QA', () => {
   });
 
   it('requires visible adulthood for suggestive images too', async () => {
-    const generate = vi.fn(async () => ({
+    const generate = vi.fn(async (_prompt: string, _options?: unknown) => ({
       buffer: Buffer.from('ambiguous'),
       model: 'pony-checkpoint',
       provider: 'pony' as const,
@@ -342,7 +342,7 @@ describe('generated-image visual QA', () => {
   });
 
   it('never delivers a bitmap that vision identifies as minor or age-ambiguous', async () => {
-    const generate = vi.fn(async () => ({
+    const generate = vi.fn(async (_prompt: string, _options?: unknown) => ({
       buffer: Buffer.from('ambiguous'),
       model: 'agnes-image',
       provider: 'agnes' as const,
@@ -368,7 +368,7 @@ describe('generated-image visual QA', () => {
   });
 
   it('never delivers unexpected explicit content for a safe request', async () => {
-    const generate = vi.fn(async () => ({
+    const generate = vi.fn(async (_prompt: string, _options?: unknown) => ({
       buffer: Buffer.from('unexpected-explicit'),
       model: 'image-provider',
       provider: 'agnes' as const,
@@ -401,7 +401,7 @@ describe('generated-image visual QA', () => {
   it.each(['suggestive', 'explicit'] as const)(
     'fails closed for %s output when visual QA is disabled',
     async (rating) => {
-      const generate = vi.fn(async () => ({
+      const generate = vi.fn(async (_prompt: string, _options?: unknown) => ({
         buffer: Buffer.from('unverified'),
         model: 'pony',
         provider: 'pony' as const,
@@ -565,7 +565,7 @@ describe('generated-image visual QA', () => {
 
   it('runs age verification for nsfwEnabled images and delivers immediately when adult-safe', async () => {
     const rawBuffer = Buffer.from('pony-nsfw-artwork');
-    const generate = vi.fn(async () => ({
+    const generate = vi.fn(async (_prompt: string, _options?: unknown) => ({
       buffer: rawBuffer,
       model: 'ponyDiffusionV6XL_v6StartWithThisOne.safetensors',
       provider: 'pony' as const,
@@ -619,7 +619,7 @@ describe('generated-image visual QA', () => {
 
   it('rejects nsfwEnabled images that fail visual age verification', async () => {
     const rawBuffer = Buffer.from('unsafe-minor-image');
-    const generate = vi.fn(async () => ({
+    const generate = vi.fn(async (_prompt: string, _options?: unknown) => ({
       buffer: rawBuffer,
       model: 'ponyDiffusionV6XL_v6StartWithThisOne.safetensors',
       provider: 'pony' as const,

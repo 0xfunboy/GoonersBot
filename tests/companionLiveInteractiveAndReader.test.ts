@@ -57,20 +57,11 @@ describe('Task interactive callbacks (task_cancel and task_info)', () => {
   });
 
   it('rejects cancellation from non-author and non-admin', async () => {
-    const mockTask = {
-      id: 'task-1',
-      contract: {
-        goal: 'Download huge model',
-        scope: { actorTelegramId: 99999, chatId: 100 },
-      },
-      status: 'running',
-      version: 1,
-    };
-
     const services = {
+      getLanguage: vi.fn().mockResolvedValue('italian'),
       companionWork: {
         tasks: {
-          getById: vi.fn().mockResolvedValue(mockTask),
+          getVisible: vi.fn().mockResolvedValue(null),
           control: vi.fn(),
         },
       },
@@ -84,14 +75,14 @@ describe('Task interactive callbacks (task_cancel and task_info)', () => {
       person: { telegramId: 11111 } as never,
       context: { chatId: 100, isGroupAdmin: false } as never,
       message: {} as never,
-      args: ['task-1'],
+      args: ['task-1', '1'],
       botUsername: 'GoonerBot',
       addressed: true,
     });
 
     expect(res).toEqual(
       expect.objectContaining({
-        rawText: expect.stringContaining('Non hai i permessi per annullare'),
+        rawText: expect.stringContaining('non è disponibile'),
       }),
     );
     expect(services.companionWork.tasks.control).not.toHaveBeenCalled();
@@ -109,9 +100,10 @@ describe('Task interactive callbacks (task_cancel and task_info)', () => {
     };
 
     const services = {
+      getLanguage: vi.fn().mockResolvedValue('italian'),
       companionWork: {
         tasks: {
-          getById: vi.fn().mockResolvedValue(mockTask),
+          getVisible: vi.fn().mockResolvedValue({ ...mockTask, payload: {}, effects: [] }),
           control: vi.fn().mockResolvedValue({ ...mockTask, status: 'cancelled' }),
         },
       },
@@ -125,15 +117,14 @@ describe('Task interactive callbacks (task_cancel and task_info)', () => {
       person: { telegramId: 11111 } as never,
       context: { chatId: 100, isGroupAdmin: false } as never,
       message: {} as never,
-      args: ['task-1'],
+      args: ['task-1', '2'],
       botUsername: 'GoonerBot',
       addressed: true,
     });
 
     expect(res).toEqual(
       expect.objectContaining({
-        deleteOrigin: true,
-        rawText: expect.stringContaining('⏹️ Task annullato'),
+        rawText: expect.stringContaining('Lavoro annullato'),
       }),
     );
     expect(services.companionWork.tasks.control).toHaveBeenCalledWith({
@@ -154,9 +145,10 @@ describe('Task interactive callbacks (task_cancel and task_info)', () => {
     };
 
     const services = {
+      getLanguage: vi.fn().mockResolvedValue('italian'),
       companionWork: {
         tasks: {
-          getById: vi.fn().mockResolvedValue(mockTask),
+          getVisible: vi.fn().mockResolvedValue({ ...mockTask, payload: {}, effects: [] }),
         },
       },
     };

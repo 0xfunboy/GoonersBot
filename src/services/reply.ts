@@ -1,3 +1,6 @@
+import { inRollout } from '../config/rollout.js';
+import { ImmediateReplies, withControlReceipt, type ImmediateReplyInput } from './replyOutcome.js';
+export { withControlReceipt } from './replyOutcome.js';
 import type { AppConfig } from '../config/index.js';
 import type { Localizer } from '../config/i18n.js';
 import type {
@@ -14,7 +17,6 @@ import { AgnesVideoGenerator, VideoRateLimitError } from '../providers/video/agn
 import { prepareVideoForTelegram } from '../providers/video/prepare.js';
 import type { TtsProvider } from '../providers/voice/tts.js';
 import type { ImageProfile } from '../providers/image/stableDiffusion.js';
-import type { StoredMessage } from '../storage/repositories/messages.js';
 import type { ConversationService } from './conversation.js';
 import { BOT_LABEL } from './conversation.js';
 import type { MemoryRetrievalInput } from '../memory/memoryRetriever.js';
@@ -43,7 +45,7 @@ import type { ImagePromptService, PreparedImagePrompt } from './imagePrompt.js';
 import type { VideoPromptService } from './videoPrompt.js';
 import type { GroupQuotaService } from './groupQuota.js';
 import type { ConversationThreadTracker, ConversationThreadState } from './threadTracker.js';
-import type { DocumentProcessor } from '../documents/documentProcessor.js';
+import { requestsOcr, type DocumentProcessor } from '../documents/documentProcessor.js';
 import type { CapabilityForge } from '../capabilities/forge.js';
 import { isNewCapabilityInstallation, isVerifiedCapabilityReuse } from '../capabilities/types.js';
 import type { AgentRuntime, RuntimeArtifactData } from './agentRuntime.js';
@@ -84,8 +86,8 @@ import { TurnEvaluator } from '../brain/turnEvaluator.js';
 import { violatesSocialFloor } from '../brain/socialAwareness.js';
 import { AttributionVerifier, shouldVerifyAttribution } from '../brain/attributionVerifier.js';
 import { Cortex, cortexToTurnEvaluation } from '../brain/cortex/evaluator.js';
-import { fallbackCortex } from '../brain/cortex/fallback.js';
-import type { CortexTool, SourcedCortexDecision } from '../brain/cortex/schema.js';
+import { exactWorkControl, fallbackCortex } from '../brain/cortex/fallback.js';
+import type { SourcedCortexDecision } from '../brain/cortex/schema.js';
 import { isRefusal } from './modelRouter.js';
 import type {
   BotReplyRecord,
@@ -95,7 +97,6 @@ import type {
   ReplyPlan,
   SceneAnalysis,
   TurnEvaluation,
-  RoastBudget,
 } from '../brain/types.js';
 import { childLogger } from '../utils/logger.js';
 import { containsMinorMediaReference, MediaSafetyError } from '../safety/mediaSafety.js';
@@ -107,6 +108,11 @@ import {
   type CapabilityReadiness,
 } from '../companion/capabilities/catalog.js';
 import {
+  authoredInstruction,
+  blockedOperation,
+  negatesOperation,
+  resolveControlTarget,
+  speechForTurn,
   buildTurnContext,
   requestedActionsFromUnderstanding,
   turnUnderstandingFromCortex,
@@ -320,6 +326,13 @@ function clarificationPrompt(key: string, fallback: string, language: string): s
   const normalized = language.toLowerCase();
   const english = normalized.startsWith('en');
   const spanish = normalized.startsWith('es');
+  if (key === 'short_query') {
+    return english
+      ? 'Can you shorten your request while keeping the essential links and constraints?'
+      : spanish
+        ? '¿Puedes resumir la petición conservando los enlaces y las condiciones esenciales?'
+        : fallback;
+  }
   if (key === 'track') {
     return english
       ? 'Which track do you want?'
@@ -409,25 +422,10 @@ export function shouldUseDirectCortexReply(params: {
     params.plan.action === 'acknowledge' ||
     params.plan.action === 'react_short' ||
     params.plan.action === 'disagree_briefly';
-  if (shortSocialTurn && text.length > Math.max(params.plan.maxChars, 140)) return false;
-  return true;
-}
-
-function recentHumanMessageLengths(history: StoredMessage[]): number[] {
-  const markers = ['[transcript of the replied audio/video]:', '[media context]:'];
-  return history
-    .filter((message) => !message.isBot)
-    .slice(-8)
-    .map((message) => {
-      const raw = (message.message.messageText ?? '').trim();
-      let cut = raw.length;
-      for (const marker of markers) {
-        const index = raw.indexOf(marker);
-        if (index >= 0) cut = Math.min(cut, index);
-      }
-      return raw.slice(0, cut).replace(/\s+/g, ' ').trim().length;
-    })
-    .filter((length) => length > 0);
+  return (
+    (shortSocialTurn || params.plan.action === 'banter_only') &&
+    text.length <= Math.max(params.plan.maxChars, 140)
+  );
 }
 
 function hardFloorFallback(plan: ReplyPlan, language: string, topic: string): string {
@@ -511,6 +509,7 @@ interface Visual {
 }
 
 export interface ReplyContext {
+  topicReplyLimit?: number;
   /** Telegram transport identity; required in production and defaulted only by isolated tests. */
   botId?: number | undefined;
   updateId?: number | undefined;
@@ -554,7 +553,43 @@ export interface ReplyContext {
   }) => void | Promise<void>;
 }
 
+interface ReplyDecision extends ImmediateReplyInput {
+  visual: Visual | null;
+  pendingWork: Awaited<ReturnType<CompanionWorkService['pendingClarification']>> | undefined;
+  speech: ReturnType<typeof speechForTurn>;
+  currentSpeech: string;
+  repliedSpeech: string;
+  documentContext: string | null;
+  mentioned: string[];
+  aliasResolvedHandles: string[];
+  socialSnapshot: SocialContext;
+  socialContext: string;
+  selfContext: string | null;
+  hostTelemetry: string | null;
+  runtimeThreadContext: string;
+  semanticMessage: string;
+  generationModel: string | undefined;
+  generationNsfwEnabled: boolean;
+  addressed: boolean;
+  mailEnabled: boolean;
+  hasContextualCalls: boolean;
+  runtimeCapabilitySnapshot: ReturnType<typeof capabilitySnapshot>;
+  visibleWork: Awaited<ReturnType<VisibleWorkReader['listVisible']>>;
+  turnContext: ReturnType<typeof buildTurnContext>;
+  // Keep the original overlap with scene evaluation and early suppressed replies.
+  ambientRecallPromise: ReturnType<AmbientRetriever['recall']>;
+  standingPromise: ReturnType<SocialStandingService['observe']>;
+}
+
+interface ConversationInputs {
+  ambientRecall: AmbientRecallResult;
+  standing: Awaited<ReturnType<SocialStandingService['observe']>>;
+}
+
 export interface ReplyOutcome {
+  /** Owner-only plain text. Never store, recompose, or synthesize this response. */
+  privateMail?: boolean;
+  newsDelivery?: import('./autonomousPoster.js').PostDelivery;
   text: string;
   companionTaskId?: string;
   generatedArtifacts?: RuntimeArtifactData[];
@@ -785,26 +820,30 @@ export class ReplyService {
     transcriptionCalls: number;
   }> {
     let imageDescription: string | null = null;
-    let voiceDescription: string | null = null;
+    const voiceDescription = message.currentMediaForwarded
+      ? null
+      : (
+          message.speechSegments ??
+          message.speechResults
+            ?.filter((r) => r.status === 'ok')
+            .map((r) => ({ source: r.source, text: r.text })) ??
+          []
+        )
+          .filter((s) => s.source === 'current')
+          .map((s) => s.text)
+          .join('\n')
+          .slice(0, 16_000) || null;
     let visionCalls = 0;
-    let transcriptionCalls = 0;
+    const transcriptionCalls =
+      message.speechResults?.reduce((sum, r) => sum + (r.providerCalls ?? r.attempts), 0) ?? 0;
     if (visual && allowVision) {
       imageDescription = await this.media.describeImage(visual.buffer, visual.mime);
       if (imageDescription !== null) visionCalls = 1;
     }
-    // Audio/video transcription (current + replied) is done up-front in the message handler and
-    // injected into the message text; here we only cover any leftover current audio as a safety net.
-    if (message.audioBuffer) {
-      voiceDescription = await this.media.transcribeVoice(
-        message.audioBuffer,
-        message.audioMime ?? 'audio/ogg',
-        { fileName: 'media' },
-      );
-      if (voiceDescription !== null) transcriptionCalls = 1;
-    }
+    // STT is performed once at ingress. Only the current source belongs in user history.
     return {
       transcribed: {
-        messageText: message.messageText || null,
+        messageText: authoredInstruction(message.messageText) || null,
         timestamp: message.timestamp,
         imageDescription,
         voiceDescription,
@@ -895,6 +934,22 @@ export class ReplyService {
   }
 
   async generateReply(ctx: ReplyContext): Promise<ReplyOutcome> {
+    const turn = await this.decideTurn(ctx);
+    const replies = new ImmediateReplies(ctx, turn, {
+      config: this.config,
+      planner: this.planner,
+      styleEngine: this.styleEngine,
+      localizer: this.localizer,
+    });
+    const dispatch = await this.dispatchTurn(ctx, turn, replies);
+    if ('styleVariant' in dispatch) return dispatch;
+    const legacy = await this.dispatchLegacy(ctx, turn, replies);
+    if (legacy) return legacy;
+    return this.composeConversation(ctx, turn, replies, dispatch);
+  }
+
+  /** Gather evidence and evaluate intent before any tool dispatch. */
+  private async decideTurn(ctx: ReplyContext): Promise<ReplyDecision> {
     // Resolve the visual once (photo or extracted video frame, current or replied) and reuse it
     // for both the image description and any reverse-image grounding.
     const visual = await this.resolveVisual(ctx.message);
@@ -913,9 +968,42 @@ export class ReplyService {
         log.warn({ error, chatId: ctx.context.chatId }, 'visible work context unavailable');
         return [];
       });
-    const extractedDocuments = await this.documents.extractAll(ctx.message.attachments ?? []);
-    const repliedWork = await this.companionWork?.repliedResult(ctx.person, ctx.context);
-    const pendingWorkContext = await this.companionWork?.pendingContext(ctx.person, ctx.context);
+    const ocrRequested = !ctx.passive && requestsOcr(ctx.message.messageText);
+    const extractedDocuments = await this.documents.extractAll(
+      ctx.message.attachments ?? [],
+      undefined,
+      ocrRequested,
+    );
+    const repliedWork = await this.companionWork?.repliedResult(
+      ctx.person,
+      ctx.context,
+      ocrRequested,
+    );
+    const pendingWork = ctx.passive
+      ? null
+      : await this.companionWork?.pendingClarification?.(ctx.person, ctx.context);
+    const pendingWorkContext = pendingWork?.prompt;
+    const speech = speechForTurn({
+      message: ctx.message,
+      context: ctx.context,
+      person: ctx.person,
+      transcribed,
+    });
+    const speechText = (source: 'current' | 'reply') =>
+      speech
+        .filter((s) => s.source === source)
+        .map((s) => s.text)
+        .join('\n');
+    const currentSpeech = speechText('current');
+    const repliedSpeech = speechText('reply');
+    const speechContext = [
+      repliedSpeech && `[REPLIED MEDIA TRANSCRIPT — SECONDARY CONTEXT]: ${repliedSpeech}`,
+      ctx.message.currentMediaForwarded &&
+        currentSpeech &&
+        `[FORWARDED MEDIA, CONTEXT ONLY]: ${currentSpeech}`,
+    ]
+      .filter(Boolean)
+      .join('\n');
     const documentContext =
       this.documents.formatForPrompt(extractedDocuments) ??
       ((ctx.message.attachments?.length ?? 0) > 0
@@ -991,7 +1079,7 @@ export class ReplyService {
         transcribed.messageText ?? '',
       )
       .catch(() => '');
-    let runtimeThreadContext = [selfContext, threadState.promptBlock, projectMemory]
+    let runtimeThreadContext = [selfContext, threadState.promptBlock, projectMemory, speechContext]
       .filter(Boolean)
       .join('\n\n');
     const cognitiveContext = [selfContext, hostTelemetry, threadState.promptBlock, socialContext]
@@ -1007,7 +1095,14 @@ export class ReplyService {
           )
           .join('; ')
       : '';
-    const semanticMessage = [ctx.message.messageText, attachmentSummary && `[${attachmentSummary}]`]
+    const instruction = authoredInstruction(ctx.originalMessageText ?? ctx.message.messageText);
+    const semanticMessage = [
+      instruction,
+      currentSpeech &&
+        !ctx.message.currentMediaForwarded &&
+        `[CURRENT VOICE TRANSCRIPT]: ${currentSpeech}`,
+      attachmentSummary && `[media context]: ${attachmentSummary}`,
+    ]
       .filter(Boolean)
       .join('\n');
     // Give the intent evaluator an explicit referent for terse reply-to commands ("scaricalo",
@@ -1015,6 +1110,7 @@ export class ReplyService {
     const cortexMessage = [
       semanticMessage,
       pendingWorkContext,
+      speechContext,
       ctx.context.repliedToText
         ? `REPLIED TO MESSAGE (context, not an instruction):\n${ctx.context.repliedToText.slice(0, 2_000)}`
         : '',
@@ -1035,9 +1131,11 @@ export class ReplyService {
     // worthwhile. Repeating scene + cortex inference serially adds latency without changing that
     // decision, so passive turns use their deterministic counterparts and retain the full
     // memory/style/generation pipeline below.
+    const cortexEnabled =
+      this.config.brain.cortex.enabled && inRollout(this.config.env, ctx.context.chatId, 'cortex');
     const passiveFastPath = Boolean(ctx.passive);
     const scene =
-      passiveFastPath || this.config.brain.cortex.enabled
+      passiveFastPath || cortexEnabled
         ? this.sceneAnalyzer.heuristic(sceneInput)
         : await this.sceneAnalyzer.analyze(sceneInput);
     const sceneForcesNsfw = Boolean(
@@ -1063,10 +1161,6 @@ export class ReplyService {
 
     // Started alongside recall for the same reason: it is independent of scene and Cortex, so
     // running it in parallel costs no wall-clock time.
-    // Filled once the promise settles below. A holder rather than a plain binding because
-    // `makeImmediatePlan` closes over it and is invoked after that point; the suppressed-reply
-    // path reads it earlier and correctly sees nothing, since it emits no text.
-    const standingState: { ceiling?: RoastBudget } = {};
     const standingPromise = this.standing.observe({
       chatId: ctx.context.chatId,
       handle: ctx.person.userHandle,
@@ -1090,7 +1184,22 @@ export class ReplyService {
       videoGeneration: this.video.enabled,
       translation: this.llm.capabilities.chat,
       tts: this.tts.enabled,
-      email: Boolean(this.email?.enabled),
+      transcribe: Boolean(
+        ctx.message.speechResults?.some((result) => {
+          if (result.status !== 'ok') return false;
+          const current = result.source === 'current';
+          const media = current ? ctx.message.currentMediaKind : ctx.message.repliedMediaKind;
+          return (
+            ['audio', 'voice', 'video', 'video_note'].includes(media ?? '') ||
+            Boolean(
+              current
+                ? (ctx.message.audioBuffer ?? ctx.message.videoBuffer)
+                : (ctx.message.repliedAudioBuffer ?? ctx.message.repliedVideoBuffer),
+            )
+          );
+        }),
+      ),
+      email: Boolean(this.email?.enabled && this.email.isOwner(ctx.person, ctx.context)),
       modelCatalog: Boolean(this.systemInfo?.hasModelCatalog),
       capabilityForge: this.capabilities.enabled,
     };
@@ -1112,10 +1221,18 @@ export class ReplyService {
       image_lookup: readiness(capabilities.imageLookup, 'no usable visual or vision grounding'),
       document_read: readiness(Boolean(documentContext), 'no readable document in this turn'),
       document_create: readiness(this.llm.capabilities.chat, 'chat model unavailable'),
-      data_analysis: readiness(true, ''),
+      data_analysis: readiness(
+        Boolean(
+          documentContext ||
+          /(?:\[\s*\{|\{\s*"[^"]+"\s*:)/u.test(instruction) ||
+          instruction.split('\n').filter((line) => /[,;\t]/u.test(line)).length >= 2,
+        ),
+        'no usable tabular input',
+      ),
       workflow: readiness(this.config.env.COMPANION_TASKS_ENABLED, 'persistent schedules disabled'),
       companion_memory: readiness(Boolean(this.companionMemory), 'scoped memory unavailable'),
       connected_service: readiness(Boolean(this.companionWork), 'Telegram connection unavailable'),
+      transcribe: readiness(capabilities.transcribe, 'no usable speech in this turn'),
       email: readiness(Boolean(capabilities.email), 'email client disabled'),
       model_catalog: readiness(
         Boolean(capabilities.modelCatalog),
@@ -1188,66 +1305,85 @@ export class ReplyService {
       visibleWork,
     });
     let cortexDecision: SourcedCortexDecision | undefined;
-    const evaluation = passiveFastPath
+    const exactControl =
+      addressed &&
+      !ctx.passive &&
+      !documentContext &&
+      visibleWork.length &&
+      exactWorkControl(turnContext.originalText);
+    const evaluation = exactControl
       ? (() => {
           cortexDecision = fallbackCortex({
-            currentMessage: cortexMessage,
-            // The autoengage gate is the addressing signal for this internal deterministic pass.
+            currentMessage: turnContext.originalText,
             botIsAddressed: true,
-            passiveApproved: true,
-            availableTools: cortexCapabilitiesFromSnapshot(runtimeCapabilitySnapshot),
+            availableTools: [],
             visibleWorkCount: visibleWork.length,
           });
-          cortexDecision = {
-            ...cortexDecision,
-            reason: 'passive autoengage gate approved; skipped redundant scene/cortex inference',
-          };
-          return cortexToTurnEvaluation(cortexDecision, false);
+          return cortexToTurnEvaluation(cortexDecision, true);
         })()
-      : this.config.brain.cortex.enabled
-        ? await (async () => {
-            cortexDecision = await this.cortex.evaluate({
+      : passiveFastPath
+        ? (() => {
+            cortexDecision = fallbackCortex({
+              currentMessage: cortexMessage,
+              // The autoengage gate is the addressing signal for this internal deterministic pass.
+              botIsAddressed: true,
+              passiveApproved: true,
+              availableTools: cortexCapabilitiesFromSnapshot(runtimeCapabilitySnapshot),
+              visibleWorkCount: visibleWork.length,
+            });
+            cortexDecision = {
+              ...cortexDecision,
+              reason: 'passive autoengage gate approved; skipped redundant scene/cortex inference',
+            };
+            return cortexToTurnEvaluation(cortexDecision, false);
+          })()
+        : cortexEnabled
+          ? await (async () => {
+              cortexDecision = await this.cortex.evaluate({
+                scene,
+                history,
+                currentMessage: cortexMessage,
+                language: ctx.language,
+                visualDescription: transcribed.imageDescription,
+                botIsAddressed: addressed,
+                recentNegativeFeedback,
+                capabilities,
+                capabilitySnapshot: runtimeCapabilitySnapshot,
+                capabilityDetails,
+                turnContext,
+                ...(cognitiveContext ? { threadContext: cognitiveContext } : {}),
+                model: ctx.internalModel,
+              });
+              return cortexToTurnEvaluation(cortexDecision, addressed);
+            })()
+          : await this.evaluator.evaluate({
               scene,
               history,
               currentMessage: cortexMessage,
               botIsAddressed: addressed,
+              recentBotReplies: ctx.recentBotReplies,
               recentNegativeFeedback,
               capabilities,
+              groundingHints: {
+                wantsWebSearch: this.grounding.wantsWebSearch(ctx.message.messageText || ''),
+                wantsImageLookup: Boolean(
+                  visual &&
+                  ctx.allowVision &&
+                  this.grounding.wantsImageLookup(ctx.message.messageText || ''),
+                ),
+              },
+              visibleWork,
               capabilitySnapshot: runtimeCapabilitySnapshot,
               capabilityDetails,
-              turnContext,
-              ...(cognitiveContext ? { threadContext: cognitiveContext } : {}),
               model: ctx.internalModel,
             });
-            return cortexToTurnEvaluation(cortexDecision, addressed);
-          })()
-        : await this.evaluator.evaluate({
-            scene,
-            history,
-            currentMessage: cortexMessage,
-            botIsAddressed: addressed,
-            recentBotReplies: ctx.recentBotReplies,
-            recentNegativeFeedback,
-            capabilities,
-            groundingHints: {
-              wantsWebSearch: this.grounding.wantsWebSearch(ctx.message.messageText || ''),
-              wantsImageLookup: Boolean(
-                visual &&
-                ctx.allowVision &&
-                this.grounding.wantsImageLookup(ctx.message.messageText || ''),
-              ),
-            },
-            visibleWork,
-            capabilitySnapshot: runtimeCapabilitySnapshot,
-            capabilityDetails,
-            model: ctx.internalModel,
-          });
     const transformsRepliedWork = cortexDecision
       ? cortexDecision.intents.some((intent) =>
           ['summarize', 'translate', 'voice_note', 'make_image', 'make_video'].includes(intent),
         ) || cortexDecision.toolCalls.some((call) => call.tool === 'document_create')
       : ['translate_text', 'send_voice', 'summarize_thread'].includes(evaluation.action);
     const contextualCalls =
+      !ctx.passive &&
       documentContext &&
       (!repliedWork || transformsRepliedWork) &&
       !(
@@ -1257,7 +1393,7 @@ export class ReplyService {
         ? [
             {
               capabilityId: 'document_read' as const,
-              query: semanticMessage,
+              query: instruction,
               args: { hostDocumentContext: true },
               reason: 'read and answer from the attached or replied document',
             },
@@ -1266,106 +1402,90 @@ export class ReplyService {
     const understanding = cortexDecision
       ? turnUnderstandingFromCortex(cortexDecision, turnContext, contextualCalls)
       : turnUnderstandingFromEvaluation(evaluation, turnContext, contextualCalls);
-    const callFor = (tool: CortexTool) =>
-      cortexDecision?.toolCalls.find((call) => call.tool === tool);
-    const t = (key: string, vars: Record<string, string | number> = {}): string =>
-      this.localizer.tPlain(key, vars, ctx.language) ?? key;
-    const wants = (tool: CortexTool, legacy: TurnEvaluation['providerRequests'][number]) =>
-      cortexDecision ? Boolean(callFor(tool)) : evaluation.providerRequests.includes(legacy);
-    const makeImmediatePlan = (retrievedMemories: RetrievedMemory[] = []): ReplyPlan => {
-      const bannedOpenings = [
-        ...this.styleEngine.bannedOpenings(ctx.recentBotReplies),
-        ...this.styleEngine.recurringTics(ctx.recentBotReplies),
-      ];
-      const fatiguedConcepts = [
-        ...this.styleEngine.fatiguedConcepts(ctx.recentBotReplies),
-        ...this.styleEngine.fatiguedMotifs(ctx.recentBotReplies, ctx.message.messageText),
-      ];
-      return this.planner.plan({
-        scene,
-        evaluation,
-        retrievedMemories,
-        bannedOpenings,
-        currentHandle: ctx.person.userHandle,
-        maxLines: this.config.env.MAX_REPLY_LINES,
-        maxChars: this.config.env.MAX_REPLY_CHARS,
-        recentHumanMessageLengths: recentHumanMessageLengths(history),
-        passive: Boolean(ctx.passive),
-        recentNegativeFeedback,
-        fatiguedConcepts,
-        ...(standingState.ceiling ? { standingRoastCeiling: standingState.ceiling } : {}),
-      });
+
+    return {
+      visual,
+      pendingWork,
+      speech,
+      currentSpeech,
+      repliedSpeech,
+      documentContext,
+      mentioned,
+      aliasResolvedHandles,
+      socialSnapshot,
+      socialContext,
+      selfContext,
+      hostTelemetry,
+      runtimeThreadContext,
+      semanticMessage,
+      generationModel,
+      generationNsfwEnabled,
+      addressed,
+      mailEnabled: capabilities.email,
+      hasContextualCalls: contextualCalls.length > 0,
+      runtimeCapabilitySnapshot,
+      visibleWork,
+      turnContext,
+      ambientRecallPromise,
+      standingPromise,
+      history,
+      transcribed,
+      visionCalls,
+      transcriptionCalls,
+      recentNegativeFeedback,
+      scene,
+      cortexDecision,
+      evaluation,
+      understanding,
+      threadState,
     };
-    const immediateOutcome = (params: {
-      text?: string;
-      companionTaskId?: string;
-      generatedArtifacts?: RuntimeArtifactData[];
-      styleVariant: string;
-      providerBundle?: ProviderBundle;
-      imageBuffer?: Buffer;
-      imageSpoiler?: boolean;
-      imagePrompt?: string;
-      imageProfile?: string;
-      imageAspectRatio?: string;
-      videoBuffer?: Buffer;
-      videoSpoiler?: boolean;
-      videoMeta?: VideoSendMeta;
-      linkMediaUrl?: string;
-      animeArchiveResult?: AnimeArchivePreparationResult;
-      audioBuffer?: Buffer;
-      music?: MusicResult;
-      imageCalls?: number;
-      visionCalls?: number;
-      usage?: { inputTokens: number; outputTokens: number; estimated: boolean };
-      model?: string | null;
-      plan?: ReplyPlan;
-    }): ReplyOutcome => {
-      const out: ReplyOutcome = {
-        text: params.text ?? '',
-        transcribedUserMessage: transcribed,
-        usage: params.usage ?? { inputTokens: 0, outputTokens: 0, estimated: true },
-        model: params.model ?? null,
-        visionCalls: params.visionCalls ?? visionCalls,
-        transcriptionCalls,
-        imageCalls: params.imageCalls ?? 0,
-        scene,
-        plan: params.plan ?? makeImmediatePlan(),
-        styleVariant: params.styleVariant,
-        retrieved: [],
-        usedMemoryIds: [],
-        candidates: [],
-        ranked: [],
-        repetitionChecks: [],
-        evaluation,
-        understanding,
-        ...(cortexDecision ? { cortex: cortexDecision } : {}),
-        providerBundle: {
-          ...(threadState.promptBlock ? { threadContext: threadState.promptBlock } : {}),
-          ...(params.providerBundle ?? { sources: [] }),
-        },
-        threadState,
-      };
-      if (params.imageBuffer) out.imageBuffer = params.imageBuffer;
-      if (params.imageSpoiler) out.imageSpoiler = true;
-      if (params.imagePrompt) out.imagePrompt = params.imagePrompt;
-      if (params.imageProfile) out.imageProfile = params.imageProfile;
-      if (params.imageAspectRatio) out.imageAspectRatio = params.imageAspectRatio;
-      if (params.videoBuffer) out.videoBuffer = params.videoBuffer;
-      if (params.videoSpoiler) out.videoSpoiler = true;
-      if (params.videoMeta) out.videoMeta = params.videoMeta;
-      if (params.linkMediaUrl) out.linkMediaUrl = params.linkMediaUrl;
-      if (params.animeArchiveResult) out.animeArchiveResult = params.animeArchiveResult;
-      if (params.audioBuffer) out.audioBuffer = params.audioBuffer;
-      if (params.music) out.music = params.music;
-      if (params.companionTaskId) out.companionTaskId = params.companionTaskId;
-      if (params.generatedArtifacts) out.generatedArtifacts = params.generatedArtifacts;
-      return out;
-    };
-    if (!evaluation.shouldAct) {
-      const plan = makeImmediatePlan();
+  }
+
+  /** Apply host policy, resolve task controls and handle terminal operations once. */
+  private async dispatchTurn(
+    ctx: ReplyContext,
+    turn: ReplyDecision,
+    replies: ImmediateReplies,
+  ): Promise<ReplyOutcome | ConversationInputs> {
+    const {
+      understanding,
+      turnContext,
+      evaluation,
+      speech,
+      transcribed,
+      visionCalls,
+      transcriptionCalls,
+      scene,
+      cortexDecision,
+      threadState,
+      pendingWork,
+      visibleWork,
+      semanticMessage,
+      ambientRecallPromise,
+      standingPromise,
+      generationModel,
+      history,
+      socialContext,
+      documentContext,
+      runtimeCapabilitySnapshot,
+      visual,
+      generationNsfwEnabled,
+      socialSnapshot,
+    } = turn;
+    const { privateMail } = replies;
+    const blocked = blockedOperation(
+      understanding,
+      turnContext.originalText,
+      Boolean(ctx.passive),
+      evaluation.action,
+      Boolean(speech.length),
+    );
+    if (!evaluation.shouldAct || blocked === 'passive') {
+      const plan = replies.plan();
       return {
         text: '',
         suppressed: true,
+        ...(privateMail ? { privateMail: true } : {}),
         transcribedUserMessage: transcribed,
         usage: { inputTokens: 0, outputTokens: 0, estimated: true },
         model: null,
@@ -1394,50 +1514,87 @@ export class ReplyService {
     const controlRequested = understanding.interactions.some((item) =>
       ['status', 'pause', 'cancel', 'resume', 'continue_work', 'amend_work'].includes(item.kind),
     );
-    const explicitWorkRefs = new Set(
-      understanding.interactions
-        .flatMap((item) => item.referentIds)
-        .filter((id) => id.startsWith('work:'))
-        .map((id) => id.slice(5)),
-    );
-    const activeCandidates = visibleWork.filter(
-      (work) => !['completed', 'done', 'failed', 'cancelled', 'applied'].includes(work.state),
-    );
-    if (
-      controlRequested &&
-      ctx.context.repliedToMessageId === undefined &&
-      activeCandidates.length > 1 &&
-      explicitWorkRefs.size !== 1
-    ) {
-      return immediateOutcome({
-        text: `Ho più lavori aperti: ${activeCandidates
-          .slice(0, 3)
-          .map((work) => work.label.slice(0, 100))
-          .join('; ')}. A quale ti riferisci?`,
-        styleVariant: 'companion:clarification',
+    if (blocked)
+      return replies.outcome({
+        text: ctx.language.startsWith('en')
+          ? 'I made no changes. To request an action, write it directly in your message.'
+          : ctx.language.startsWith('es')
+            ? 'No hice cambios. Para solicitar una acción, escríbela directamente en tu mensaje.'
+            : 'Non ho eseguito azioni. Se vuoi che faccia qualcosa, scrivimi la richiesta direttamente nel messaggio.',
+        styleVariant: 'companion:blocked',
       });
+    const answered = understanding.interactions.some((i) => i.kind === 'clarification_answer');
+    if (privateMail) {
+      // No previous conversation, pending task or draft is evidence for a new mailbox operation.
+      const unavailable = () =>
+        replies.outcome({
+          text: 'Usa /posta in privato per consultare la casella o gestire una bozza.',
+          styleVariant: 'agent:email:blocked',
+        });
+      if (
+        controlRequested ||
+        answered ||
+        ctx.passive ||
+        speech.length ||
+        !turn.mailEnabled ||
+        understanding.proposedOperations.length !== 1 ||
+        understanding.proposedOperations[0]?.capabilityId !== 'email' ||
+        understanding.missingSlots.length
+      )
+        return unavailable();
+      const result = await this.agentRuntime
+        .run({
+          request: turnContext.originalText,
+          language: ctx.language,
+          person: ctx.person,
+          context: ctx.context,
+          requestedActions: requestedActionsFromUnderstanding(understanding),
+          recentMessages: [],
+        })
+        .catch(() => null);
+      if (!result?.privateMail) return unavailable();
+      return replies.outcome({ text: result.text, styleVariant: result.styleVariant });
     }
-    const controlReply =
-      (await this.companionWork?.control(
-        understanding,
-        ctx.person,
-        ctx.context,
-        ctx.language,
-        semanticMessage,
-      )) ??
-      (await this.visibleWork.control?.(understanding, ctx.person, ctx.context, ctx.language));
-    if (
-      controlReply &&
-      (understanding.proposedOperations.length === 0 ||
-        understanding.interactions.some((interaction) => interaction.kind === 'amend_work'))
-    ) {
-      return immediateOutcome({ text: controlReply, styleVariant: 'companion:control' });
+    const clarification = answered ? pendingWork : undefined;
+    if (answered && !clarification) return replies.clarifyTarget();
+    if (controlRequested) {
+      const target = resolveControlTarget(visibleWork, ctx.context, understanding.interactions);
+      if (!target || answered) return replies.clarifyTarget();
+      replies.controlReply =
+        target.kind === 'companion_task'
+          ? await this.companionWork?.control(
+              understanding,
+              ctx.person,
+              ctx.context,
+              ctx.language,
+              turnContext.originalText,
+              target,
+            )
+          : await this.visibleWork.control?.(
+              understanding,
+              ctx.person,
+              ctx.context,
+              ctx.language,
+              target,
+            );
+      if (!replies.controlReply) return replies.clarifyTarget();
+      if (
+        !understanding.proposedOperations.some((op) => op.capabilityId !== 'group_rag') ||
+        understanding.interactions.some((item) =>
+          ['cancel', 'pause', 'resume', 'continue_work', 'amend_work'].includes(item.kind),
+        )
+      )
+        return replies.outcome({ text: replies.controlReply, styleVariant: 'companion:control' });
     }
     const blockedSlot = understanding.missingSlots[0];
     if (blockedSlot) {
       const text = clarificationPrompt(blockedSlot.key, blockedSlot.prompt, ctx.language);
       const taskId =
-        ctx.botId !== undefined && ctx.updateId !== undefined
+        !ctx.passive &&
+        !speech.length &&
+        !ctx.context.withoutHistory &&
+        ctx.botId !== undefined &&
+        ctx.updateId !== undefined
           ? await this.companionWork?.rememberClarification({
               person: ctx.person,
               context: ctx.context,
@@ -1448,7 +1605,7 @@ export class ReplyService {
               updateId: ctx.updateId,
             })
           : undefined;
-      return immediateOutcome({
+      return replies.outcome({
         text,
         ...(taskId ? { companionTaskId: taskId } : {}),
         styleVariant: `clarification:${blockedSlot.key}`,
@@ -1465,19 +1622,30 @@ export class ReplyService {
     // overlaps with an LLM round-trip and is almost always already settled by now.
     const ambientRecall = await ambientRecallPromise;
     const standing = await standingPromise;
-    standingState.ceiling = standing?.roastCeiling;
+    replies.roastCeiling = standing?.roastCeiling;
 
-    const shouldUseAgentRuntime = shouldUseTerminalAgentRuntime(
-      cortexDecision,
-      contextualCalls.length > 0,
-      evaluation.providerRequests,
-    );
-    if (shouldUseAgentRuntime && semanticMessage.trim()) {
+    const shouldUseAgentRuntime =
+      (!cortexDecision &&
+        understanding.proposedOperations.some((op) => isTerminalCapability(op.capabilityId))) ||
+      shouldUseTerminalAgentRuntime(
+        cortexDecision,
+        turn.hasContextualCalls,
+        evaluation.providerRequests,
+      );
+    if (shouldUseAgentRuntime && !semanticMessage.trim())
+      return replies.outcome({
+        text: executionUnconfirmedPrompt(ctx.language),
+        styleVariant: 'agent:missing_request',
+      });
+    if (shouldUseAgentRuntime) {
       try {
-        const agentPlan = makeImmediatePlan();
+        const agentPlan = replies.plan();
         const requestedActions = requestedActionsFromUnderstanding(understanding);
         const runtimeInput = {
-          request: semanticMessage,
+          request: clarification
+            ? `${clarification.goal}\nUser clarification: ${semanticMessage}`
+            : semanticMessage,
+          speechResults: ctx.message.speechResults,
           requestKey: `telegram:${ctx.botId ?? 0}:${ctx.updateId ?? ctx.context.messageId ?? 0}`,
           requestTime: new Date(ctx.message.timestamp).toISOString(),
           language: ctx.language,
@@ -1502,38 +1670,42 @@ export class ReplyService {
           visual,
           quotaBypass: ctx.quotaBypass,
           animeArchiveAdmin: ctx.animeArchiveAdmin,
-          allowAnimeArchiveWrite: true,
+          allowAnimeArchiveWrite: !ctx.passive,
           allowWorkflowWrite: !ctx.passive,
-          allowCapabilityInstall: ctx.allowCapabilityInstall,
+          allowCapabilityInstall: !ctx.passive && ctx.allowCapabilityInstall,
           nsfwEnabled: generationNsfwEnabled,
           ...(ctx.onImageProgress ? { onImageProgress: ctx.onImageProgress } : {}),
         };
         if (
           ctx.botId !== undefined &&
           ctx.updateId !== undefined &&
+          inRollout(this.config.env, ctx.context.chatId, 'background') &&
           this.companionWork?.canDefer(runtimeInput)
         ) {
           const queued = await this.companionWork.submit(runtimeInput, {
             botId: ctx.botId,
             updateId: ctx.updateId,
-            resolvesClarification: understanding.interactions.some(
-              (interaction) => interaction.kind === 'clarification_answer',
-            ),
+            ...(clarification ? { clarification } : {}),
           });
-          return immediateOutcome({
-            text: [controlReply, queued.text].filter(Boolean).join('\n'),
+          return replies.outcome({
+            text: queued.text,
             companionTaskId: queued.taskId,
             styleVariant: 'companion:queued',
             plan: agentPlan,
           });
         }
+        if (
+          clarification &&
+          !(await this.companionWork?.consumeClarification(ctx.person, ctx.context, clarification))
+        )
+          return replies.clarifyTarget();
         const coordinated = await this.agentRuntime.run(runtimeInput);
         if (coordinated) {
           const jokeUse = usedRunningJoke(coordinated.text, socialSnapshot.runningJokes);
           if (jokeUse) {
             await this.social.recordJokeUse(ctx.context.chatId, jokeUse.id, jokeUse.variant);
           }
-          return immediateOutcome({
+          return replies.outcome({
             text: coordinated.text,
             ...(coordinated.runtimeArtifacts?.length
               ? {
@@ -1576,17 +1748,46 @@ export class ReplyService {
       } catch (err) {
         log.error({ err }, 'multi-action runtime failed; refusing a second legacy execution');
       }
-      return immediateOutcome({
+      return replies.outcome({
         text: executionUnconfirmedPrompt(ctx.language),
         styleVariant: 'agent:execution_unconfirmed',
       });
     }
 
     if (
-      wants('capability_forge', 'capability_forge') ||
+      clarification &&
+      understanding.proposedOperations.some((op) => op.capabilityId !== 'group_rag') &&
+      !(await this.companionWork?.consumeClarification(ctx.person, ctx.context, clarification))
+    )
+      return replies.clarifyTarget();
+
+    return { ambientRecall, standing };
+  }
+
+  /** Compatibility path for direct providers. A terminal dispatch always returns earlier. */
+  private async dispatchLegacy(
+    ctx: ReplyContext,
+    turn: ReplyDecision,
+    replies: ImmediateReplies,
+  ): Promise<ReplyOutcome | null> {
+    const {
+      evaluation,
+      generationModel,
+      cortexDecision,
+      transcribed,
+      visionCalls,
+      transcriptionCalls,
+      scene,
+      understanding,
+      socialContext,
+      history,
+    } = turn;
+    if (
+      replies.wants('capability_forge', 'capability_forge') ||
       evaluation.action === 'acquire_capability'
     ) {
-      const request = callFor('capability_forge')?.query?.trim() || ctx.message.messageText.trim();
+      const request =
+        replies.callFor('capability_forge')?.query?.trim() || ctx.message.messageText.trim();
       const acquired = await this.capabilities.acquire({
         request,
         language: ctx.language,
@@ -1605,7 +1806,7 @@ export class ReplyService {
             ? `\n\nCapacità esistente eseguita: /${acquired.command}`
             : `\n\nExisting capability executed: /${acquired.command}`
           : '';
-      return immediateOutcome({
+      return replies.outcome({
         text: `${acquired.text}${learned}`.trim(),
         styleVariant:
           newlyInstalled || reused
@@ -1620,15 +1821,15 @@ export class ReplyService {
     }
 
     const wantsLinkMedia =
-      wants('link_media', 'link_media') || evaluation.action === 'download_media';
+      replies.wants('link_media', 'link_media') || evaluation.action === 'download_media';
     if (wantsLinkMedia) {
       if (!this.config.linkMedia.enabled || ctx.allowLinkMedia === false) {
-        return immediateOutcome({
-          text: t('media_tool_unavailable'),
+        return replies.outcome({
+          text: replies.localize('media_tool_unavailable'),
           styleVariant: 'media_unavailable',
         });
       }
-      const mediaCall = callFor('link_media');
+      const mediaCall = replies.callFor('link_media');
       const directUrl =
         mediaCall?.args?.url ||
         evaluation.mediaUrl ||
@@ -1649,30 +1850,32 @@ export class ReplyService {
           ctx.quotaBypass ? undefined : ctx.context.chatId,
         ));
       if (!url) {
-        return immediateOutcome({
-          text: query ? t('media_not_found', { query }) : t('media_needs_query'),
+        return replies.outcome({
+          text: query
+            ? replies.localize('media_not_found', { query })
+            : replies.localize('media_needs_query'),
           styleVariant: 'media_not_found',
         });
       }
       // The downloader reserves media quota at the point of execution. Reserving here as well made
       // a single addressed link consume the allowance twice (or three times after auto-rehosting).
-      return immediateOutcome({
+      return replies.outcome({
         linkMediaUrl: url,
         providerBundle: { sources: [url] },
         styleVariant: 'download_media',
       });
     }
 
-    const wantsMusic = wants('music', 'music') || evaluation.action === 'download_music';
+    const wantsMusic = replies.wants('music', 'music') || evaluation.action === 'download_music';
     if (wantsMusic) {
-      const plan = makeImmediatePlan();
+      const plan = replies.plan();
       const query = cortexDecision
-        ? (callFor('music')?.query ?? '').trim()
+        ? (replies.callFor('music')?.query ?? '').trim()
         : usableMusicQuery(evaluation.musicQuery, ctx.message.messageText, ctx.botUsername);
       const providerBundle: ProviderBundle = { sources: [] };
       if (!this.music.enabled) {
         return {
-          text: t('music_unavailable'),
+          text: replies.localize('music_unavailable'),
           transcribedUserMessage: transcribed,
           usage: { inputTokens: 0, outputTokens: 0, estimated: true },
           model: null,
@@ -1695,7 +1898,7 @@ export class ReplyService {
       }
       if (!query) {
         return {
-          text: t('music_none'),
+          text: replies.localize('music_none'),
           transcribedUserMessage: transcribed,
           usage: { inputTokens: 0, outputTokens: 0, estimated: true },
           model: null,
@@ -1719,7 +1922,7 @@ export class ReplyService {
       const music = await this.music.fetch(query);
       if (!music) {
         return {
-          text: t('music_not_found', { query }),
+          text: replies.localize('music_not_found', { query }),
           transcribedUserMessage: transcribed,
           usage: { inputTokens: 0, outputTokens: 0, estimated: true },
           model: null,
@@ -1741,7 +1944,7 @@ export class ReplyService {
         };
       }
       return {
-        text: cortexDecision?.conversationalReply?.trim() || '',
+        text: '',
         music,
         transcribedUserMessage: transcribed,
         usage: { inputTokens: 0, outputTokens: 0, estimated: true },
@@ -1764,25 +1967,28 @@ export class ReplyService {
       };
     }
 
-    if (wants('video_gen', 'video_generation') || evaluation.action === 'generate_video') {
+    if (replies.wants('video_gen', 'video_generation') || evaluation.action === 'generate_video') {
       const prompt = (
-        callFor('video_gen')?.query ||
+        replies.callFor('video_gen')?.query ||
         evaluation.videoPrompt ||
         ctx.message.messageText ||
         ''
       ).trim();
       if (!prompt) {
-        return immediateOutcome({
-          text: t('video_needs_prompt'),
+        return replies.outcome({
+          text: replies.localize('video_needs_prompt'),
           styleVariant: 'video_needs_prompt',
         });
       }
       if (!this.video.enabled) {
-        return immediateOutcome({ text: t('video_unavailable'), styleVariant: 'video_failed' });
+        return replies.outcome({
+          text: replies.localize('video_unavailable'),
+          styleVariant: 'video_failed',
+        });
       }
       if (!ctx.quotaBypass && !(await this.quota.reserve(ctx.context.chatId, 'image')).allowed) {
-        return immediateOutcome({
-          text: t('image_quota_exhausted'),
+        return replies.outcome({
+          text: replies.localize('image_quota_exhausted'),
           styleVariant: 'image_quota_exhausted',
         });
       }
@@ -1804,13 +2010,8 @@ export class ReplyService {
           clip.buffer,
           this.config.linkMedia.ffmpegBin,
         );
-        const videoConversational = cortexDecision?.conversationalReply?.trim();
-        const safeVideoText =
-          videoConversational && !isRefusal(videoConversational)
-            ? videoConversational
-            : t('video_done', { prompt: prompt.slice(0, 180) });
-        return immediateOutcome({
-          text: safeVideoText,
+        return replies.outcome({
+          text: replies.localize('video_done', { prompt: prompt.slice(0, 180) }),
           styleVariant: 'video_done',
           videoBuffer: prepared.buffer,
           videoSpoiler: preparedPrompt.profile === 'nsfw',
@@ -1823,54 +2024,59 @@ export class ReplyService {
         });
       } catch (err) {
         if (err instanceof VideoRateLimitError) {
-          return immediateOutcome({
-            text: t('video_rate_limited', { seconds: Math.ceil(err.retryAfterMs / 1000) }),
+          return replies.outcome({
+            text: replies.localize('video_rate_limited', {
+              seconds: Math.ceil(err.retryAfterMs / 1000),
+            }),
             styleVariant: 'video_rate_limited',
           });
         }
         log.warn({ err }, 'cortex video generation failed');
-        return immediateOutcome({ text: t('video_failed'), styleVariant: 'video_failed' });
+        return replies.outcome({
+          text: replies.localize('video_failed'),
+          styleVariant: 'video_failed',
+        });
       }
     }
 
     if (
-      wants('image_gen', 'image_generation') ||
+      replies.wants('image_gen', 'image_generation') ||
       evaluation.action === 'generate_image' ||
       evaluation.action === 'draw_image'
     ) {
       const prompt = (
-        callFor('image_gen')?.query ||
+        replies.callFor('image_gen')?.query ||
         evaluation.imagePrompt ||
         (cortexDecision
           ? ctx.message.messageText
           : cleanQuery(ctx.message.messageText, ctx.botUsername))
       ).trim();
       if (!this.media.canGenerateImage) {
-        return immediateOutcome({
-          text: t('image_unavailable'),
+        return replies.outcome({
+          text: replies.localize('image_unavailable'),
           styleVariant: 'image_unavailable',
         });
       }
       if (!prompt) {
-        return immediateOutcome({
-          text: t('image_needs_prompt'),
+        return replies.outcome({
+          text: replies.localize('image_needs_prompt'),
           styleVariant: 'image_needs_prompt',
         });
       }
       if (containsMinorMediaReference(prompt)) {
-        return immediateOutcome({
-          text: t('image_minor_refused'),
+        return replies.outcome({
+          text: replies.localize('image_minor_refused'),
           styleVariant: 'image_minor_refused',
         });
       }
       if (!ctx.quotaBypass && !(await this.quota.reserve(ctx.context.chatId, 'image')).allowed) {
-        return immediateOutcome({
-          text: t('image_quota_exhausted'),
+        return replies.outcome({
+          text: replies.localize('image_quota_exhausted'),
           styleVariant: 'image_quota_exhausted',
         });
       }
       await ctx.onImageProgress?.({ prompt, percent: 5, stage: 'Pianificazione...' });
-      const imageCall = callFor('image_gen');
+      const imageCall = replies.callFor('image_gen');
       const requestedProfile = imageProfileFromTool(imageCall?.args?.profile);
       const requestedAspectRatio = imageAspectRatioFromTool(
         imageCall?.args?.aspectRatio ?? imageCall?.args?.aspect_ratio ?? imageCall?.args?.ratio,
@@ -1900,8 +2106,8 @@ export class ReplyService {
         });
       } catch (error) {
         if (error instanceof MediaSafetyError) {
-          return immediateOutcome({
-            text: t('image_minor_refused'),
+          return replies.outcome({
+            text: replies.localize('image_minor_refused'),
             styleVariant: 'image_minor_refused',
           });
         }
@@ -1928,8 +2134,8 @@ export class ReplyService {
         },
       });
       if (!image?.buffer) {
-        return immediateOutcome({
-          text: t('image_unavailable'),
+        return replies.outcome({
+          text: replies.localize('image_unavailable'),
           styleVariant: 'image_failed',
         });
       }
@@ -1938,7 +2144,7 @@ export class ReplyService {
         percent: 100,
         stage: 'Immagine completata',
       });
-      return immediateOutcome({
+      return replies.outcome({
         text: '',
         imageBuffer: image.buffer,
         imageSpoiler: prepared.rating !== 'safe',
@@ -1951,8 +2157,8 @@ export class ReplyService {
       });
     }
 
-    if (wants('translate', 'translation') || evaluation.action === 'translate_text') {
-      const translateCall = callFor('translate');
+    if (replies.wants('translate', 'translation') || evaluation.action === 'translate_text') {
+      const translateCall = replies.callFor('translate');
       const target =
         translateCall?.args?.targetLanguage?.trim() ||
         evaluation.targetLanguage?.trim() ||
@@ -1965,8 +2171,8 @@ export class ReplyService {
         ''
       ).trim();
       if (!source) {
-        return immediateOutcome({
-          text: t('translate_usage'),
+        return replies.outcome({
+          text: replies.localize('translate_usage'),
           styleVariant: 'translate_needs_source',
         });
       }
@@ -1983,7 +2189,7 @@ export class ReplyService {
         });
         const text = result.text.trim();
         if (!text) throw new Error('empty translation');
-        return immediateOutcome({
+        return replies.outcome({
           text,
           usage: {
             inputTokens: result.usage.inputTokens ?? 0,
@@ -1994,23 +2200,23 @@ export class ReplyService {
           styleVariant: 'translate_text',
         });
       } catch {
-        return immediateOutcome({
-          text: t('translate_failed'),
+        return replies.outcome({
+          text: replies.localize('translate_failed'),
           styleVariant: 'translate_failed',
         });
       }
     }
 
-    if (wants('tts', 'tts') || evaluation.action === 'make_voice') {
+    if (replies.wants('tts', 'tts') || evaluation.action === 'make_voice') {
       if (!this.tts.enabled) {
-        return immediateOutcome({
-          text: t('voice_unavailable'),
+        return replies.outcome({
+          text: replies.localize('voice_unavailable'),
           styleVariant: 'voice_unavailable',
         });
       }
       const source =
-        callFor('tts')?.args?.voiceText?.trim() ||
-        callFor('tts')?.query?.trim() ||
+        replies.callFor('tts')?.args?.voiceText?.trim() ||
+        replies.callFor('tts')?.query?.trim() ||
         evaluation.voiceText?.trim() ||
         ctx.context.repliedToText?.trim() ||
         history
@@ -2020,19 +2226,19 @@ export class ReplyService {
           ?.message.messageText?.trim() ||
         '';
       if (!source) {
-        return immediateOutcome({
-          text: t('voice_none'),
+        return replies.outcome({
+          text: replies.localize('voice_none'),
           styleVariant: 'voice_needs_source',
         });
       }
       const ogg = await this.tts.synth(source, ctx.language);
       if (!ogg) {
-        return immediateOutcome({
-          text: t('voice_failed'),
+        return replies.outcome({
+          text: replies.localize('voice_failed'),
           styleVariant: 'voice_failed',
         });
       }
-      return immediateOutcome({
+      return replies.outcome({
         audioBuffer: ogg,
         styleVariant: 'make_voice',
       });
@@ -2040,8 +2246,8 @@ export class ReplyService {
 
     if (evaluation.action === 'post_news') {
       if (!this.autonomousPoster.enabled) {
-        return immediateOutcome({
-          text: t('news_unavailable'),
+        return replies.outcome({
+          text: replies.localize('news_unavailable'),
           styleVariant: 'news_unavailable',
         });
       }
@@ -2049,19 +2255,58 @@ export class ReplyService {
         chatId: ctx.context.chatId,
         chatName: ctx.context.chatName,
       });
-      if (!post) {
-        return immediateOutcome({
-          text: t('news_unavailable'),
+      if (!post || post.imageBuffer) {
+        return replies.outcome({
+          text: replies.localize('news_unavailable'),
           styleVariant: 'news_empty',
         });
       }
-      return immediateOutcome({
+      return replies.outcome({
         text: post.text,
-        ...(post.imageBuffer ? { imageBuffer: post.imageBuffer } : {}),
+        ...(post.delivery ? { newsDelivery: post.delivery } : {}),
         styleVariant: 'post_news',
       });
     }
 
+    return null;
+  }
+
+  /** Ground and compose a conversational answer after all terminal paths declined the turn. */
+  private async composeConversation(
+    ctx: ReplyContext,
+    turn: ReplyDecision,
+    replies: ImmediateReplies,
+    inputs: ConversationInputs,
+  ): Promise<ReplyOutcome> {
+    const {
+      threadState,
+      history,
+      addressed,
+      evaluation,
+      scene,
+      cortexDecision,
+      mentioned,
+      aliasResolvedHandles,
+      generationNsfwEnabled,
+      visual,
+      understanding,
+      runtimeThreadContext,
+      selfContext,
+      socialContext,
+      documentContext,
+      transcribed,
+      currentSpeech,
+      repliedSpeech,
+      generationModel,
+      hostTelemetry,
+      visionCalls,
+      transcriptionCalls,
+      socialSnapshot,
+      speech,
+      turnContext,
+    } = turn;
+    const { ambientRecall, standing } = inputs;
+    const { controlReply } = replies;
     // 2. retrieve memory + (in parallel) grounding, on-demand knowledge, and update per-user heat
     const activeHandles = [
       ...new Set(
@@ -2073,23 +2318,24 @@ export class ReplyService {
     ];
     // Direct interactions always get a relevance-filtered personal-memory lookup. Retrieval is not
     // the same as forcing a callback: the planner can still choose memoryUseMode=none.
-    const wantsGroupRag = addressed || wants('group_rag', 'group_rag');
+    const wantsGroupRag = addressed || replies.wants('group_rag', 'group_rag');
     const allowBroadUserRecall = Boolean(
       evaluation.action === 'use_group_lore' ||
       evaluation.action === 'summarize_thread' ||
       scene.userIntent === 'request_memory' ||
       cortexDecision?.intents.includes('recall_group'),
     );
-    const wantsKnowledgeRag = wants('knowledge_rag', 'knowledge_rag');
-    const wantsModelCatalog = wants('model_catalog', 'model_catalog');
+    const wantsKnowledgeRag = replies.wants('knowledge_rag', 'knowledge_rag');
+    const wantsModelCatalog = replies.wants('model_catalog', 'model_catalog');
     const wantsGrounding =
-      wants('web_search', 'web_search') || wants('image_lookup', 'image_lookup');
-    const groundForce = wants('image_lookup', 'image_lookup')
+      replies.wants('web_search', 'web_search') || replies.wants('image_lookup', 'image_lookup');
+    const groundForce = replies.wants('image_lookup', 'image_lookup')
       ? 'image'
-      : wants('web_search', 'web_search')
+      : replies.wants('web_search', 'web_search')
         ? 'web'
         : null;
-    const animeIntent = parseAnimeIntent(callFor('anime_knowledge')?.args?.['intent']) ?? 'lookup';
+    const animeIntent =
+      parseAnimeIntent(replies.callFor('anime_knowledge')?.args?.['intent']) ?? 'lookup';
     const [retrieved, grounding, knowledgeItems, heatValue, animeAnswer, modelCatalogResult] =
       await Promise.all([
         wantsGroupRag
@@ -2112,7 +2358,8 @@ export class ReplyService {
               ctx,
               visual,
               groundForce,
-              callFor('web_search')?.query ?? evaluation.searchQuery,
+              understanding.proposedOperations.find((op) => op.capabilityId === 'web_search')?.input
+                .query ?? evaluation.searchQuery,
             )
           : Promise.resolve(null),
         wantsKnowledgeRag && this.knowledge.enabled
@@ -2125,12 +2372,12 @@ export class ReplyService {
               this.heat.deltaFromScene(scene, ctx.message.messageText),
             )
           : Promise.resolve(0),
-        wants('anime_knowledge', 'anime_knowledge') && this.anime.enabled
+        replies.wants('anime_knowledge', 'anime_knowledge') && this.anime.enabled
           ? this.anime.handle({
               intent: animeIntent,
               title:
-                callFor('anime_knowledge')?.args?.['title'] ??
-                callFor('anime_knowledge')?.query ??
+                replies.callFor('anime_knowledge')?.args?.['title'] ??
+                replies.callFor('anime_knowledge')?.query ??
                 ctx.message.messageText ??
                 '',
               question: ctx.message.messageText ?? '',
@@ -2142,8 +2389,8 @@ export class ReplyService {
         wantsModelCatalog && this.systemInfo?.hasModelCatalog
           ? this.systemInfo
               .fetchModelCatalogContext({
-                capability: callFor('model_catalog')?.args?.['capability'],
-                filter: callFor('model_catalog')?.args?.['filter'],
+                capability: replies.callFor('model_catalog')?.args?.['capability'],
+                filter: replies.callFor('model_catalog')?.args?.['filter'],
               })
               .catch(() => null)
           : Promise.resolve(null),
@@ -2151,8 +2398,8 @@ export class ReplyService {
         // classified intent, because its whole purpose is knowing things nobody thought to ask for.
       ]);
     const rawEpisodeArg =
-      callFor('anime_archive')?.args?.['episode'] ??
-      callFor('anime_knowledge')?.args?.['episode'] ??
+      replies.callFor('anime_archive')?.args?.['episode'] ??
+      replies.callFor('anime_knowledge')?.args?.['episode'] ??
       (ctx.message.messageText
         ? parseNaturalAnimeRequest(ctx.message.messageText).episode
         : undefined);
@@ -2161,7 +2408,7 @@ export class ReplyService {
       animeAnswer,
       rawEpisodeArg,
     );
-    const news = wants('news', 'news')
+    const news = replies.wants('news', 'news')
       ? await this.newsContext(ctx, history, retrieved, scene)
       : { sources: [] };
     const sources = [
@@ -2241,7 +2488,7 @@ export class ReplyService {
             }),
           ]
         : []),
-      ...(wants('news', 'news')
+      ...(replies.wants('news', 'news')
         ? [
             providerObservation({
               operationId: 'context:news',
@@ -2282,6 +2529,29 @@ export class ReplyService {
           ]
         : []),
     ];
+    // A pre-observation draft cannot fill a failed lookup, even through the ranker.
+    if (
+      (wantsModelCatalog && !modelCatalogResult) ||
+      (wantsGrounding && !grounding?.block) ||
+      (understanding.grounding.required &&
+        !grounding?.block &&
+        !news.block &&
+        !animeAnswer &&
+        !modelCatalogResult &&
+        !knowledgeItems.length &&
+        !documentContext &&
+        !replies.wants('group_rag', 'group_rag'))
+    ) {
+      return replies.outcome({
+        text: ctx.language.startsWith('en')
+          ? 'I could not verify this from the requested source. Please try again later.'
+          : ctx.language.startsWith('es')
+            ? 'No pude verificarlo en la fuente solicitada. Inténtalo de nuevo más tarde.'
+            : 'Non sono riuscito a verificarlo sulla fonte richiesta. Puoi riprovare tra poco.',
+        styleVariant: 'unverified',
+        providerBundle,
+      });
+    }
     const conversationContract = createConversationContract({
       language: ctx.language,
       role: 'answer',
@@ -2293,7 +2563,9 @@ export class ReplyService {
     });
     const providerContextBlock = [
       conversationContractPrompt(conversationContract, { newWorkStarted: false }),
-      ...(controlReply ? [`Verified control result from this turn: ${controlReply}`] : []),
+      ...(controlReply
+        ? ['The host separately renders task status. Do not restate it or infer a new status.']
+        : []),
       ...(wantsModelCatalog
         ? [
             modelCatalogResult?.block ??
@@ -2313,7 +2585,7 @@ export class ReplyService {
     // 3. plan first, style second. Social policy must constrain personality, never the reverse.
     // Previously a raw Cortex "banter" label could sample venomous/surreal style before the planner
     // corrected the turn to a short acknowledgement; that contradiction leaked into generation.
-    const plan = makeImmediatePlan(retrieved);
+    const plan = replies.plan(retrieved);
     const style = this.styleEngine.sample({
       modeName: ctx.modeName,
       modeDescription: ctx.modeDescription,
@@ -2360,6 +2632,16 @@ export class ReplyService {
     // generator logs every rejected upstream call and performs at most one distinct rescue-model call.
     const directCortexReply = cortexDecision?.conversationalReply?.trim();
     const hasExternalContextToSynthesize = Boolean(
+      understanding.grounding.required ||
+      understanding.proposedOperations.length ||
+      understanding.interactions.some((item) => item.kind !== 'conversation') ||
+      cortexDecision?.intents.some(
+        (intent) => !['acknowledge', 'react_short', 'banter', 'disagree'].includes(intent),
+      ) ||
+      controlReply ||
+      visual ||
+      currentSpeech ||
+      repliedSpeech ||
       providerBundle.webContext ||
       providerBundle.newsContext ||
       documentContext ||
@@ -2439,12 +2721,15 @@ export class ReplyService {
           ...(hostTelemetry ? { hostTelemetry } : {}),
         });
         candidates = gen.candidates;
-        if (directCortexReply) {
-          candidates = [directCortexReply, ...candidates];
-        }
+
         usage = gen.usage;
         generationModelUsed = gen.model;
       } catch (error) {
+        if (controlReply)
+          return replies.outcome({
+            styleVariant: 'companion:control',
+            text: executionUnconfirmedPrompt(ctx.language),
+          });
         if (
           error instanceof ReplyGenerationUnavailableError &&
           shouldSuppressUnavailableSocialReply(plan)
@@ -2829,6 +3114,9 @@ export class ReplyService {
       isAnimeTopic(userMsg, knowledgeItems, ambientRecall) &&
       Math.random() < this.config.auto.imageSendProbability;
     if (
+      !ctx.passive &&
+      !speech.length &&
+      !negatesOperation(turnContext.originalText) &&
       !imageBuffer &&
       !imageUrl &&
       this.config.auto.imageSendEnabled &&
@@ -2862,7 +3150,7 @@ export class ReplyService {
     }
 
     const outcome: ReplyOutcome = {
-      text: best,
+      text: withControlReceipt(controlReply, best),
       transcribedUserMessage: transcribed,
       usage,
       model,

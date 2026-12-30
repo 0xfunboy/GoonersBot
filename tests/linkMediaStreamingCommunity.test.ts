@@ -121,7 +121,8 @@ describe('StreamingCommunity extractor', () => {
       expect(post?.description).toBe('A great movie');
       expect(post?.items).toHaveLength(1);
 
-      const item = post!.items[0];
+      const item = post?.items[0];
+      if (!item) throw new Error('expected a video');
       expect(item.kind).toBe('video');
       expect(item.via).toBe('ytdlp');
       expect(item.mime).toBe('application/x-mpegurl');
@@ -183,11 +184,11 @@ describe('StreamingCommunity extractor', () => {
       expect(post).not.toBeNull();
       expect(post?.platform).toBe('streamingcommunity');
       expect(post?.title).toBe('Friends Sex and Games - S1E1 (Episodio 1)');
-      expect(post?.items[0].durationSeconds).toBe(32 * 60);
-      expect(post?.items[0].url).toBe(
+      expect(post?.items[0]?.durationSeconds).toBe(32 * 60);
+      expect(post?.items[0]?.url).toBe(
         'https://vixcloud.co/playlist/794489?b=1&token=eptokenabc&expires=1797442000&h=1&scz=1&lang=it',
       );
-      expect(post?.items[0].headers?.Referer).toBe('https://vixcloud.co/embed/794489');
+      expect(post?.items[0]?.headers?.Referer).toBe('https://vixcloud.co/embed/794489');
     });
 
     it('uses vixcloud.cc origin referer and omits h=1 when canPlayFHD is false', async () => {
@@ -210,11 +211,11 @@ describe('StreamingCommunity extractor', () => {
 
       const url = new URL('https://streamingcommunityz.mov/it/watch/66670?e=375745');
       const post = await streamingCommunityExtractor.extract(url, mockCtx);
-      expect(post?.items[0].url).toBe(
+      expect(post?.items[0]?.url).toBe(
         'https://vixcloud.cc/playlist/801968?token=tokcc&expires=1800777931&scz=1&lang=it',
       );
-      expect(post?.items[0].headers?.Referer).toBe('https://vixcloud.cc/embed/801968');
-      expect(ytdlpPlatformFor(new URL(post!.items[0].url))).toBe('streamingcommunity');
+      expect(post?.items[0]?.headers?.Referer).toBe('https://vixcloud.cc/embed/801968');
+      expect(ytdlpPlatformFor(new URL(post!.items[0]!.url))).toBe('streamingcommunity');
     });
 
     it('returns null when VixCloud embed fails to provide tokens', async () => {

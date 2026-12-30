@@ -13,6 +13,7 @@ export interface ModeView {
   createdAt?: Date;
   updatedByHandle?: string | null;
   updatedAt?: Date | null;
+  previousModeId?: string | null;
   activatedByHandle?: string | null;
   activatedAt?: Date | null;
 }
@@ -73,6 +74,7 @@ export class ModesRepo {
       updatedAt: doc.updatedAt ?? null,
       activatedByHandle: doc.activatedByHandle ?? null,
       activatedAt: doc.activatedAt ?? null,
+      previousModeId: doc.previousModeId ?? null,
     };
   }
 
@@ -120,12 +122,18 @@ export class ModesRepo {
 
   async setActive(chatId: number, modeId: string, activatedByHandle?: string): Promise<boolean> {
     if (!ObjectId.isValid(modeId)) return false;
-    await this.col.updateMany({ chatId }, { $set: { isActive: false } });
+    const previous = await this.getActive(chatId);
+    if (previous?.id === modeId && previous.isActive) return true;
+    const target = new ObjectId(modeId);
+    if (!(await this.col.findOne({ chatId, _id: target }, { projection: { _id: 1 } })))
+      return false;
+    await this.col.updateMany({ chatId, _id: { $ne: target } }, { $set: { isActive: false } });
     const res = await this.col.updateOne(
       { chatId, _id: new ObjectId(modeId) },
       {
         $set: {
           isActive: true,
+          previousModeId: previous?.id ?? null,
           activatedAt: new Date(),
           ...(activatedByHandle !== undefined ? { activatedByHandle } : {}),
         },

@@ -6,7 +6,9 @@ import { z } from 'zod';
 import { childLogger } from '../../utils/logger.js';
 import type { ImageResult, LLMProvider } from '../llm/types.js';
 import type { ImageGenerationOptions, ImageGenerator } from '../image/stableDiffusion.js';
-import type { SttProvider } from '../voice/stt.js';
+import type { SpeechOptions, SttProvider } from '../voice/stt.js';
+import type { SpeechResult } from '../../domain/types.js';
+import { emptySpeech } from '../voice/transcript.js';
 import { extractVideoFrame, toVisionJpeg } from '../voice/ffmpeg.js';
 import {
   assertMediaGenerationSafe,
@@ -54,9 +56,8 @@ const generatedImageQaSchema = z.object({
 type GeneratedImageQa = z.infer<typeof generatedImageQaSchema>;
 
 /**
- * MediaProcessor routes media through the active providers. Voice transcription prefers the local
- * whisper.cpp STT provider when enabled, falling back to the LLM provider's transcription endpoint.
- * Every method degrades gracefully (returns null + logs) so one missing capability never crashes.
+ * MediaProcessor routes media through the active providers. Speech stays local unless the
+ * caller supplies a single-use remote permission and a revalidation callback.
  */
 export class MediaProcessor {
   private imageTail: Promise<void> = Promise.resolve();
@@ -97,9 +98,15 @@ export class MediaProcessor {
   }
 
   get canTranscribe(): boolean {
-    return (
-      Boolean(this.stt?.enabled) ||
-      (this.llm.capabilities.transcription && typeof this.llm.transcribeAudio === 'function')
+    return Boolean(this.stt?.enabled);
+  }
+
+  get canTranscribeRemotely(): boolean {
+    return Boolean(
+      this.stt &&
+      this.ffmpeg?.available &&
+      this.llm.capabilities.transcription &&
+      typeof this.llm.transcribeAudio === 'function',
     );
   }
 
@@ -178,29 +185,29 @@ export class MediaProcessor {
     }
   }
 
-  /** Transcribe a voice message; prefers local whisper.cpp, then the LLM provider. */
+  /** Local-only compatibility facade used for passive link enrichment. */
   async transcribeVoice(
     buffer: Buffer,
-    mime: string,
+    _mime: string,
     opts: { fileName?: string; language?: string } = {},
   ): Promise<string | null> {
-    if (this.stt?.enabled) {
-      const local = await this.stt.transcribe(buffer, opts.language);
-      if (local !== null) return local;
-    }
-    if (!this.llm.capabilities.transcription || typeof this.llm.transcribeAudio !== 'function') {
-      log.info('transcription capability unavailable - skipping voice transcription');
-      return null;
-    }
-    try {
-      const req: { audio: Buffer; mime: string; fileName?: string } = { audio: buffer, mime };
-      if (opts.fileName !== undefined) req.fileName = opts.fileName;
-      const text = await this.llm.transcribeAudio(req);
-      return text.trim() || null;
-    } catch (err) {
-      log.warn({ err }, 'voice transcription failed');
-      return null;
-    }
+    return this.stt?.enabled ? this.stt.transcribe(buffer, opts.language) : null;
+  }
+
+  async transcribeSpeech(
+    buffer: Buffer,
+    options: Omit<SpeechOptions, 'remote'> & { mode?: 'local' | 'remote' },
+  ): Promise<SpeechResult> {
+    if (!this.stt) return emptySpeech(options.source, 'unsupported', 'unavailable');
+    const { mode, ...request } = options;
+    if (mode !== 'remote') return this.stt.transcribeDetailed(buffer, request);
+    if (!this.canTranscribeRemotely || !options.allowed)
+      return emptySpeech(options.source, 'unsupported', 'remote_unavailable');
+    return this.stt.transcribeDetailed(buffer, {
+      ...request,
+      remote: (audio, signal) =>
+        this.llm.transcribeAudio!({ audio, signal, mime: 'audio/wav', fileName: 'speech.wav' }),
+    });
   }
 
   /** Generate an image; returns null when generation is unavailable or fails. */

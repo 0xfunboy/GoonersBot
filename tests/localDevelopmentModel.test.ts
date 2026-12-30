@@ -147,7 +147,7 @@ describe('LocalDevelopmentModel proposal generation', () => {
       const model = new LocalDevelopmentModel(llm);
       await expect(
         model.propose({ goal: 'Make a valid local code change.', files: proposalFiles }),
-      ).rejects.toMatchObject<Partial<LocalDevelopmentModelError>>({
+      ).rejects.toMatchObject({
         code: 'generation_failed',
       });
     }
@@ -176,7 +176,7 @@ describe('LocalDevelopmentModel proposal generation', () => {
         goal: 'Make a valid local code change.',
         files: proposalFiles,
       }),
-    ).rejects.toMatchObject<Partial<LocalDevelopmentModelError>>({
+    ).rejects.toMatchObject({
       code: 'generation_failed',
       message: 'The development model returned an invalid or unsafe proposal.',
     });
@@ -191,7 +191,7 @@ describe('LocalDevelopmentModel proposal generation', () => {
         goal: 'Use API_TOKEN=secret-value-123456789 to update the route.',
         files: proposalFiles,
       }),
-    ).rejects.toMatchObject<Partial<LocalDevelopmentModelError>>({ code: 'invalid_input' });
+    ).rejects.toMatchObject({ code: 'invalid_input' });
     await expect(
       model.propose({
         goal: 'Update the route safely.',
@@ -203,7 +203,7 @@ describe('LocalDevelopmentModel proposal generation', () => {
           },
         ],
       }),
-    ).rejects.toMatchObject<Partial<LocalDevelopmentModelError>>({ code: 'invalid_input' });
+    ).rejects.toMatchObject({ code: 'invalid_input' });
     expect(structured).not.toHaveBeenCalled();
   });
 
@@ -260,7 +260,7 @@ describe('LocalDevelopmentModel proposal generation', () => {
           goal: 'Make a valid local code change.',
           files,
         }),
-      ).rejects.toMatchObject<Partial<LocalDevelopmentModelError>>({ code: 'invalid_input' });
+      ).rejects.toMatchObject({ code: 'invalid_input' });
     }
     expect(structured).not.toHaveBeenCalled();
   });
@@ -284,7 +284,7 @@ describe('LocalDevelopmentModel proposal generation', () => {
         goal: 'Make a valid local code change.',
         files: proposalFiles,
       }),
-    ).rejects.toMatchObject<Partial<LocalDevelopmentModelError>>({ code: 'chat_unavailable' });
+    ).rejects.toMatchObject({ code: 'chat_unavailable' });
     expect(unavailable.structured).not.toHaveBeenCalled();
   });
 
@@ -379,7 +379,7 @@ describe('LocalDevelopmentModel catalog selection', () => {
           goal: 'Find the relevant implementation.',
           catalog: ['src/example.ts'],
         }),
-      ).rejects.toMatchObject<Partial<LocalDevelopmentModelError>>({
+      ).rejects.toMatchObject({
         code: 'selection_failed',
       });
     }
@@ -402,7 +402,7 @@ describe('LocalDevelopmentModel catalog selection', () => {
     ]) {
       await expect(
         model.selectFiles({ goal: 'Find relevant files.', catalog }),
-      ).rejects.toMatchObject<Partial<LocalDevelopmentModelError>>({ code: 'invalid_input' });
+      ).rejects.toMatchObject({ code: 'invalid_input' });
     }
     expect(structured).not.toHaveBeenCalled();
   });
@@ -483,7 +483,7 @@ describe('LocalDevelopmentModel structured review', () => {
         goal: 'Correct the deterministic answer.',
         diff: `${diff}\n+export const suspicious = '${'c'.repeat(40)}';`,
       }),
-    ).rejects.toMatchObject<Partial<LocalDevelopmentModelError>>({ code: 'invalid_input' });
+    ).rejects.toMatchObject({ code: 'invalid_input' });
   });
 
   it('rejects contradictory reviews and issue paths absent from the diff', async () => {
@@ -514,7 +514,7 @@ describe('LocalDevelopmentModel structured review', () => {
           goal: 'Correct the deterministic answer.',
           diff,
         }),
-      ).rejects.toMatchObject<Partial<LocalDevelopmentModelError>>({ code: 'review_failed' });
+      ).rejects.toMatchObject({ code: 'review_failed' });
     }
   });
 
@@ -532,13 +532,13 @@ describe('LocalDevelopmentModel structured review', () => {
         goal: 'Review the change safely.',
         diff: `${diff}\n+const API_TOKEN = "secret-value-123456789";`,
       }),
-    ).rejects.toMatchObject<Partial<LocalDevelopmentModelError>>({ code: 'invalid_input' });
+    ).rejects.toMatchObject({ code: 'invalid_input' });
     await expect(
       model.review({
         goal: 'Review the change safely.',
         diff: 'x'.repeat(LOCAL_DEVELOPMENT_LIMITS.diffChars + 1),
       }),
-    ).rejects.toMatchObject<Partial<LocalDevelopmentModelError>>({ code: 'invalid_input' });
+    ).rejects.toMatchObject({ code: 'invalid_input' });
     expect(structured).not.toHaveBeenCalled();
   });
 });

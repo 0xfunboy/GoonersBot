@@ -9,6 +9,7 @@ import {
 } from '../prompts/generator.js';
 import type { ReplyPlan, SceneAnalysis, StyleProfile } from './types.js';
 import type { StyleEngine } from './styleEngine.js';
+import { currentGroupPlan } from '../providers/llm/requestContext.js';
 import { childLogger } from '../utils/logger.js';
 
 const log = childLogger('response-generator');
@@ -183,7 +184,8 @@ export class ResponseGenerator {
     }
     if (ok.length > 0) return this.aggregate(ok, system, userPrompt);
 
-    const rescueModels = (this.cfg.rescueModel ?? '')
+    const rescueModel = currentGroupPlan() === 'free' ? undefined : this.cfg.rescueModel;
+    const rescueModels = (rescueModel ?? '')
       .split(',')
       .map((m) => m.trim())
       .filter((m) => m.length > 0 && m !== model);
@@ -215,15 +217,11 @@ export class ResponseGenerator {
       throw new ReplyGenerationUnavailableError(
         [...failures, ...rescueFailures],
         model,
-        this.cfg.rescueModel?.trim() || undefined,
+        rescueModel?.trim() || undefined,
       );
     }
 
-    throw new ReplyGenerationUnavailableError(
-      failures,
-      model,
-      this.cfg.rescueModel?.trim() || undefined,
-    );
+    throw new ReplyGenerationUnavailableError(failures, model, rescueModel?.trim() || undefined);
   }
 
   /** Regenerate candidates with a stricter anti-repetition note appended. */

@@ -7,6 +7,7 @@ import type { MemoryItem } from '../src/memory/types.js';
 import type { Storage } from '../src/storage/index.js';
 
 const now = new Date();
+const space = { model: 'main', version: '1', dim: 3 };
 
 function item(over: Partial<MemoryItem>): MemoryItem {
   return {
@@ -60,12 +61,14 @@ describe('VectorMemoryRetriever', () => {
       subjectHandle: '@0xfunboy',
       text: '0xfunboy maintains deployment infrastructure and production services',
       normalizedText: '0xfunboy maintains deployment infrastructure and production services',
+      embeddingSpace: space,
       embedding: [1, 0, 0],
     });
     const unrelated = item({
       subjectHandle: '@alice',
       text: 'alice is obsessed with horror manga',
       normalizedText: 'alice is obsessed with horror manga',
+      embeddingSpace: space,
       embedding: [0, 1, 0],
     });
     const storage = {
@@ -77,6 +80,9 @@ describe('VectorMemoryRetriever', () => {
     } as unknown as Storage;
     const embedder: Embedder = {
       enabled: true,
+      async embedBatch() {
+        return { vectors: [[1, 0, 0]], space };
+      },
       async embed() {
         return [[1, 0, 0]];
       },
@@ -112,6 +118,7 @@ describe('VectorMemoryRetriever', () => {
       normalizedText: 'miguel ha passaporto spagnolo ma si definisce sardo',
       category: 'group_lore',
       source: 'auto',
+      embeddingSpace: space,
       embedding: [1, 0, 0],
     });
     const storage = {
@@ -123,6 +130,9 @@ describe('VectorMemoryRetriever', () => {
     } as unknown as Storage;
     const embedder: Embedder = {
       enabled: true,
+      async embedBatch() {
+        return { vectors: [[1, 0, 0]], space };
+      },
       async embed() {
         return [[1, 0, 0]];
       },
@@ -153,6 +163,7 @@ describe('VectorMemoryRetriever', () => {
       involvedHandles: ['@berry'],
       text: 'berry talks about cooking',
       normalizedText: 'berry talks about cooking',
+      embeddingSpace: space,
       embedding: [0.8, 0.2, 0],
     });
     const johnnyMemory = item({
@@ -161,6 +172,7 @@ describe('VectorMemoryRetriever', () => {
       text: 'johnny compares supermarket offers with spreadsheets',
       normalizedText: 'johnny compares supermarket offers with spreadsheets',
       salience: 1,
+      embeddingSpace: space,
       embedding: [1, 0, 0],
     });
     const storage = {
@@ -172,6 +184,9 @@ describe('VectorMemoryRetriever', () => {
     } as unknown as Storage;
     const embedder: Embedder = {
       enabled: true,
+      async embedBatch() {
+        return { vectors: [[1, 0, 0]], space };
+      },
       async embed() {
         return [[1, 0, 0]];
       },

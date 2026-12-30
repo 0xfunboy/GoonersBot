@@ -201,7 +201,7 @@ describe('terms callback', () => {
     const accept = vi.fn().mockResolvedValue(undefined);
     const services = { terms: { accept, decline: vi.fn() } };
     const res = await terms.handle(input(services, ['accept']));
-    expect(accept).toHaveBeenCalledWith('@bob');
+    expect(accept).toHaveBeenCalledWith('@bob', person.telegramId);
     expect(res?.text).toBe('terms_accepted');
   });
 
@@ -209,7 +209,7 @@ describe('terms callback', () => {
     const decline = vi.fn().mockResolvedValue(undefined);
     const services = { terms: { accept: vi.fn(), decline } };
     const res = await terms.handle(input(services, ['decline']));
-    expect(decline).toHaveBeenCalledWith('@bob');
+    expect(decline).toHaveBeenCalledWith('@bob', person.telegramId);
     expect(res?.text).toBe('terms_declined');
   });
 });
@@ -258,9 +258,12 @@ describe('strict administrative arguments', () => {
   it('/ban accepts an exact duration and /unban rejects surplus args', async () => {
     const ban = vi.fn().mockResolvedValue(60);
     const unban = vi.fn();
-    const services = { bans: { ban, unban } };
+    const services = {
+      bans: { ban, unban },
+      storage: { users: { findByHandle: async () => ({ telegramId: 8 }) } },
+    };
     await banCommand.handle(input(services, ['@alice', '60']));
-    expect(ban).toHaveBeenCalledWith('@alice', 60, '@bob');
+    expect(ban).toHaveBeenCalledWith('telegram:8', 60, 'telegram:1');
 
     const response = await unbanCommand.handle(input(services, ['@alice', 'extra']));
     expect(response?.text).toBe('invalid_unban_args');
@@ -337,40 +340,50 @@ describe('/nsfw command', () => {
 });
 
 describe('clearfacts permission adaptation', () => {
+  const storage = (clearForActor: unknown) => ({
+    memoryItems: { clearForActor },
+    users: {
+      listAliasesByTelegramId: async (id: number) => [id === 1 ? '@bob' : '@alice'],
+      findByHandle: async () => ({ telegramId: 2 }),
+    },
+  });
   const notBotAdmin = { isBotAdminPerson: () => false };
 
   it('blocks clearing another user’s facts without admin', async () => {
-    const services = { lore: { expireForSubject: vi.fn() }, permissions: notBotAdmin };
+    const services = { lore: { clearForActor: vi.fn() }, permissions: notBotAdmin };
     const res = await clearfactsCommand.handle(
       input(services, ['@alice'], context({ isGroupAdmin: false })),
     );
     expect(res?.text).toBe('clearfacts_forbidden');
-    expect(services.lore.expireForSubject as ReturnType<typeof vi.fn>).not.toHaveBeenCalled();
+    expect(services.lore.clearForActor as ReturnType<typeof vi.fn>).not.toHaveBeenCalled();
   });
 
   it('allows self-clear for anyone', async () => {
-    const expireForSubject = vi.fn().mockResolvedValue(0);
-    const services = { lore: { expireForSubject }, permissions: notBotAdmin };
+    const clearForActor = vi.fn().mockResolvedValue(0);
+    const services = { storage: storage(clearForActor), permissions: notBotAdmin };
     const res = await clearfactsCommand.handle(
       input(services, [], context({ isGroupAdmin: false })),
     );
     expect(res?.text).toBe('facts_cleared');
-    expect(expireForSubject).toHaveBeenCalledWith(-1, '@bob');
+    expect(clearForActor).toHaveBeenCalledWith(-1, null, { telegramId: 1, aliases: ['@bob'] });
   });
 
   it('allows admins to clear others', async () => {
-    const expireForSubject = vi.fn().mockResolvedValue(2);
-    const services = { lore: { expireForSubject }, permissions: notBotAdmin };
+    const clearForActor = vi.fn().mockResolvedValue(2);
+    const services = { storage: storage(clearForActor), permissions: notBotAdmin };
     const res = await clearfactsCommand.handle(
       input(services, ['@alice'], context({ isGroupAdmin: true })),
     );
     expect(res?.text).toBe('facts_cleared');
-    expect(expireForSubject).toHaveBeenCalledWith(-1, '@alice');
+    expect(clearForActor).toHaveBeenCalledWith(-1, null, { telegramId: 2, aliases: ['@alice'] });
   });
 
   it('allows a bot admin to clear others even without group admin', async () => {
-    const expireForSubject = vi.fn().mockResolvedValue(1);
-    const services = { lore: { expireForSubject }, permissions: { isBotAdminPerson: () => true } };
+    const clearForActor = vi.fn().mockResolvedValue(1);
+    const services = {
+      storage: storage(clearForActor),
+      permissions: { isBotAdminPerson: () => true },
+    };
     const res = await clearfactsCommand.handle(
       input(services, ['@alice'], context({ isGroupAdmin: false })),
     );

@@ -1,3 +1,4 @@
+import { inRollout } from '../config/rollout.js';
 import type { AppConfig } from '../config/index.js';
 import type { LoreEngine, MineAndStoreResult } from '../memory/loreEngine.js';
 import type { SocialLearningPipeline, SocialLearningResult } from '../social/index.js';
@@ -110,10 +111,17 @@ export function buildMiningWindows(
   batchSize: number,
   contextSize: number,
   maxWindowBytes = DEFAULT_MINING_WINDOW_BYTES,
+  projection?: 'lore' | 'social',
 ): MiningWindow[] {
   const eligible = messages
     .map((message, index) => ({ message, index }))
-    .filter(({ message }) => isAfterCursor(message, cursor));
+    .filter(
+      ({ message }) =>
+        !message.isBot &&
+        (projection && message.pendingProjections
+          ? message.pendingProjections.includes(projection)
+          : isAfterCursor(message, cursor)),
+    );
   const safeBatchSize = Math.max(1, batchSize);
   const safeContextSize = Math.max(safeBatchSize, contextSize);
   const safeMaxWindowBytes = Math.max(1_024, maxWindowBytes);
@@ -196,7 +204,11 @@ async function drainLore(params: {
   };
   for (const window of params.windows) {
     try {
+      const beforeCommit = async () =>
+        params.storage.messages.requireMiningConsent?.(params.chatId, window.messages);
+      await beforeCommit();
       const result = await params.lore.mineAndStore({
+        beforeCommit,
         chatId: params.chatId,
         messages: window.messages,
         eligibleSourceMessageIds: window.eligibleSourceMessageIds,
@@ -213,6 +225,11 @@ async function drainLore(params: {
       aggregate.updated += result.updated;
       aggregate.expired += result.expired;
       aggregate.candidates += result.candidates;
+      await params.storage.messages.markProjected?.(
+        params.chatId,
+        window.eligibleSourceMessageIds,
+        'lore',
+      );
       await params.storage.chats.setLoreMiningCursor(params.chatId, window.cursor);
     } catch (err) {
       aggregate.complete = false;
@@ -241,7 +258,11 @@ async function drainSocial(params: {
   };
   for (const window of params.windows) {
     try {
+      const beforeCommit = async () =>
+        params.storage.messages.requireMiningConsent?.(params.chatId, window.messages);
+      await beforeCommit();
       const result: SocialLearningResult = await params.socialLearning.learn({
+        beforeCommit,
         chatId: params.chatId,
         messages: window.messages,
         eligibleSourceMessageIds: window.eligibleSourceMessageIds,
@@ -261,6 +282,11 @@ async function drainSocial(params: {
       }
       aggregate.processedMessages += window.newHumanMessages;
       aggregate.windows += 1;
+      await params.storage.messages.markProjected?.(
+        params.chatId,
+        window.eligibleSourceMessageIds,
+        'social',
+      );
       await params.storage.chats.setSocialMiningCursor(params.chatId, window.cursor);
     } catch (err) {
       aggregate.complete = false;
@@ -282,17 +308,22 @@ export async function runMemoryMiningJob(
   config: AppConfig,
   socialLearning?: SocialLearningPipeline,
   approvedChatIds: readonly number[] = [],
+  options: { backfill?: boolean } = {},
 ): Promise<void> {
   if (!config.env.MEMORY_MINING_ENABLED) return;
   await withContinuousMiningLock(async () => {
     const env = config.env;
     const chats = await storage.chats.listForMining(approvedChatIds);
     for (const chat of chats) {
+      if (!inRollout(env, chat.chatId, 'mining')) continue;
       try {
-        const messages = await storage.messages.getRecent(
+        const backfillJob = 'community_backfill_gemma31b_v1:' + chat.chatId;
+        if (options.backfill && (await storage.jobs.lastRun(backfillJob))) continue;
+        const retained = await storage.messages.getRecent(
           chat.chatId,
           env.MAX_STORED_MESSAGES_PER_CHAT,
         );
+        const messages = (await storage.messages.allowedForMining?.(retained)) ?? retained;
         if (!messages.some((message) => !message.isBot)) continue;
         const [loreCursor, socialCursor] = await Promise.all([
           storage.chats.getLoreMiningCursor(chat.chatId),
@@ -315,23 +346,37 @@ export async function runMemoryMiningJob(
             });
           }
         }
-        const loreWindows = buildMiningWindows(
-          messages,
-          loreCursor,
-          env.MEMORY_MINING_BATCH_MESSAGES,
-          env.MEMORY_MINING_CONTEXT_MESSAGES,
-          env.MEMORY_MINING_MAX_WINDOW_BYTES,
+        const byTopic = new Map<number | null, StoredMessage[]>();
+        for (const m of messages) {
+          const key = m.telegramTopicId ?? null;
+          const rows = byTopic.get(key) ?? [];
+          rows.push(m);
+          byTopic.set(key, rows);
+        }
+        const windows = (
+          topic: StoredMessage[],
+          cursor: MiningCursor,
+          projection: 'lore' | 'social',
+        ) =>
+          buildMiningWindows(
+            topic,
+            cursor,
+            env.MEMORY_MINING_BATCH_MESSAGES,
+            env.MEMORY_MINING_CONTEXT_MESSAGES,
+            env.MEMORY_MINING_MAX_WINDOW_BYTES,
+            projection,
+          );
+        // Group-wide social profiles never mine forum topics. Topic lore uses its own evidence.
+        const loreWindows = [...byTopic.values()].flatMap((topic) =>
+          windows(topic, loreCursor, 'lore'),
         );
         const socialWindows = socialLearning
-          ? buildMiningWindows(
-              messages,
-              socialCursor,
-              env.MEMORY_MINING_BATCH_MESSAGES,
-              env.MEMORY_MINING_CONTEXT_MESSAGES,
-              env.MEMORY_MINING_MAX_WINDOW_BYTES,
-            )
+          ? windows(byTopic.get(null) ?? [], socialCursor, 'social')
           : [];
-        if (loreWindows.length === 0 && socialWindows.length === 0) continue;
+        if (!loreWindows.length && !socialWindows.length) {
+          if (options.backfill) await storage.jobs.record(backfillJob, 'done', { windows: 0 });
+          continue;
+        }
 
         // A single dedicated route intentionally processes one structured call at a time.
         const loreResult = await drainLore({
@@ -366,6 +411,11 @@ export async function runMemoryMiningJob(
           'continuous mining backlog drained',
         );
         if (!loreResult.complete || socialResult?.complete === false) break;
+        if (options.backfill)
+          await storage.jobs.record(backfillJob, 'done', {
+            lore: loreResult,
+            social: socialResult,
+          });
       } catch (err) {
         log.warn({ err, chatId: chat.chatId }, 'mining failed for chat');
         break;

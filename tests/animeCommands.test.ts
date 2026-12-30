@@ -44,14 +44,14 @@ function input(overrides: {
     services: {
       animeFollows: {
         enabled: true,
-        follow: vi.fn(async () => ({ ok: true, created: true, series: SERIES })),
-        unfollow: vi.fn(async () => ({ ok: true, series: SERIES })),
+        follow: vi.fn(async (_title: string) => ({ ok: true, created: true, series: SERIES })),
+        unfollow: vi.fn(async (_title: string) => ({ ok: true, series: SERIES })),
         list: vi.fn(async () => []),
         ...overrides.follows,
       },
       anime: {
         enabled: true,
-        handle: vi.fn(async () => ({
+        handle: vi.fn(async (_input: { question: string; title: string }) => ({
           resolved: true,
           summary: 'Titolo: Chainsmoker Cat',
           candidates: [],
@@ -69,7 +69,7 @@ function input(overrides: {
 describe('/follow', () => {
   it('creates the subscription deterministically, without any intent classification', async () => {
     const follows = {
-      follow: vi.fn(async () => ({ ok: true, created: true, series: SERIES })),
+      follow: vi.fn(async (_title: string) => ({ ok: true, created: true, series: SERIES })),
     };
     const result = await followCommand.handle(input({ args: ['Chainsmoker', 'Cat'], follows }));
 
@@ -82,7 +82,11 @@ describe('/follow', () => {
 
   it('says so instead of pretending, when the series is already followed', async () => {
     const follows = {
-      follow: vi.fn(async () => ({ ok: false as const, reason: 'not_found', candidates: [] })),
+      follow: vi.fn(async (_title: string) => ({
+        ok: false as const,
+        reason: 'not_found',
+        candidates: [],
+      })),
     };
     const result = await followCommand.handle(input({ args: ['Roba', 'Inesistente'], follows }));
     expect(result?.text).toBe('follow_not_found');
@@ -90,7 +94,7 @@ describe('/follow', () => {
 
   it('lists candidates rather than picking one when the title is ambiguous', async () => {
     const follows = {
-      follow: vi.fn(async () => ({
+      follow: vi.fn(async (_title: string) => ({
         ok: false as const,
         reason: 'ambiguous',
         candidates: [SERIES, { ...SERIES, sourceId: '2', title: 'Chainsmoker Cat Minis' }],
@@ -109,7 +113,11 @@ describe('/follow', () => {
 
   it('reports the per-chat limit', async () => {
     const follows = {
-      follow: vi.fn(async () => ({ ok: false as const, reason: 'limit_reached', candidates: [] })),
+      follow: vi.fn(async (_title: string) => ({
+        ok: false as const,
+        reason: 'limit_reached',
+        candidates: [],
+      })),
     };
     expect((await followCommand.handle(input({ args: ['X Y'], follows })))?.text).toBe(
       'follow_limit',
@@ -131,7 +139,7 @@ describe('/unfollow and /following', () => {
 
   it('reports a series that was not followed', async () => {
     const follows = {
-      unfollow: vi.fn(async () => ({
+      unfollow: vi.fn(async (_title: string) => ({
         ok: false as const,
         reason: 'not_following',
         candidates: [],
@@ -172,7 +180,7 @@ describe('/unfollow and /following', () => {
 describe('/anime', () => {
   it('asks the catalog as a timeline question so a franchise resolves to the airing entry', async () => {
     const anime = {
-      handle: vi.fn(async () => ({
+      handle: vi.fn(async (_input: { question: string; title: string }) => ({
         resolved: true,
         summary: 'ok',
         candidates: [],
@@ -187,7 +195,7 @@ describe('/anime', () => {
 
   it('reports an unknown title', async () => {
     const anime = {
-      handle: vi.fn(async () => ({
+      handle: vi.fn(async (_input: { question: string; title: string }) => ({
         resolved: false,
         summary: '',
         candidates: [],

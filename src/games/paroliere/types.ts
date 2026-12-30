@@ -1,3 +1,4 @@
+import type { RoundMetadata } from '../roundStore.js';
 export type ParoliereDifficulty = 'facile' | 'media' | 'difficile' | 'leggendaria';
 
 export type ParoliereIntent =
@@ -34,7 +35,7 @@ export interface ParoliereGameWord {
   funFact?: string;
 }
 
-export interface ParoliereGameState {
+export interface ParoliereGameState extends RoundMetadata {
   chatId: number;
   roundNumber: number;
   word: string;

@@ -17,6 +17,8 @@ function svc(opts: {
   allowed?: string[] | null;
   admins?: string[] | null;
   learnAdmins?: number[];
+  roots?: number[];
+  allowIds?: number[];
   banned?: string[];
 }) {
   const bannedSet = new Set(opts.banned ?? []);
@@ -28,6 +30,8 @@ function svc(opts: {
     opts.allowed ?? null,
     opts.admins ?? null,
     opts.learnAdmins ?? [],
+    opts.roots ?? [],
+    opts.allowIds ?? [],
   );
 }
 
@@ -35,18 +39,19 @@ describe('PermissionService', () => {
   it('allowed_user: null list => everyone allowed', async () => {
     expect(await svc({ allowed: null }).check('allowed_user', person, ctx())).toBe(true);
   });
-  it('allowed_user: restricts to listed handles', async () => {
+  it('allowed_user: old names cannot bypass ID restrictions', async () => {
     expect(await svc({ allowed: ['@alice'] }).check('allowed_user', person, ctx())).toBe(false);
-    expect(await svc({ allowed: ['@bob'] }).check('allowed_user', person, ctx())).toBe(true);
+    expect(await svc({ allowed: ['@bob'] }).check('allowed_user', person, ctx())).toBe(false);
+    expect(await svc({ allowIds: [1] }).check('allowed_user', person, ctx())).toBe(true);
   });
   it('group_admin reflects context flag', async () => {
     const s = svc({});
     expect(await s.check('group_admin', person, ctx({ isGroupAdmin: false }))).toBe(false);
     expect(await s.check('group_admin', person, ctx({ isGroupAdmin: true }))).toBe(true);
   });
-  it('bot_admin accepts bootstrap handles and runtime grants by immutable Telegram id', async () => {
+  it('bot_admin accepts bootstrap IDs and runtime grants by immutable Telegram id', async () => {
     expect(await svc({ admins: null }).check('bot_admin', person, ctx())).toBe(false);
-    expect(await svc({ admins: ['@bob'] }).check('bot_admin', person, ctx())).toBe(true);
+    expect(await svc({ roots: [1] }).check('bot_admin', person, ctx())).toBe(true);
 
     const runtimeAdmin = { telegramId: person.telegramId, handle: '@old_bob' };
     const storage = fakeStorage({
@@ -64,6 +69,12 @@ describe('PermissionService', () => {
     expect(permissions.isBotAdmin('@different_handle', person.telegramId)).toBe(true);
     expect(permissions.isBotAdmin('@old_bob')).toBe(false);
   });
+  it('never promotes a recycled name and preserves a renamed root by ID', async () => {
+    const permissions = svc({ admins: ['@bob'], roots: [1] });
+    expect(permissions.isBotAdmin('@renamed', 1)).toBe(true);
+    expect(permissions.isBotAdmin('@bob', 2)).toBe(false);
+    expect(permissions.isBotAdmin('@bob')).toBe(false);
+  });
   it('runtime grant/revoke remains authoritative by Telegram id across username changes', async () => {
     const grant = vi.fn(async () => undefined);
     const revoke = vi.fn(async () => true);
@@ -72,7 +83,7 @@ describe('PermissionService', () => {
       bans: { isBanned: async () => false },
       botAdmins: { list: async () => [], grant, revoke, refreshIdentity },
     });
-    const permissions = new PermissionService(storage, null, ['@root'], []);
+    const permissions = new PermissionService(storage, null, ['@root'], [], [999]);
     await permissions.initialize();
 
     const target: Person = { telegramId: 77, userHandle: '@oldname' };
@@ -88,11 +99,11 @@ describe('PermissionService', () => {
     expect(await permissions.revokeBotAdmin({ telegramId: 999, userHandle: '@root' })).toBe('root');
   });
 
-  it('learn_admin accepts either the immutable Telegram ID or an existing bot-admin handle', async () => {
+  it('learn_admin accepts either the immutable Telegram ID or an existing bot-admin ID', async () => {
     expect(
       await svc({ learnAdmins: [person.telegramId] }).check('learn_admin', person, ctx()),
     ).toBe(true);
-    expect(await svc({ admins: ['@bob'] }).check('learn_admin', person, ctx())).toBe(true);
+    expect(await svc({ roots: [1] }).check('learn_admin', person, ctx())).toBe(true);
     expect(await svc({ learnAdmins: [999] }).check('learn_admin', person, ctx())).toBe(false);
   });
   it('admin passes for group admins OR bot admins', async () => {
@@ -101,20 +112,20 @@ describe('PermissionService', () => {
       true,
     );
     // bot admin, not a group admin
-    expect(
-      await svc({ admins: ['@bob'] }).check('admin', person, ctx({ isGroupAdmin: false })),
-    ).toBe(true);
+    expect(await svc({ roots: [1] }).check('admin', person, ctx({ isGroupAdmin: false }))).toBe(
+      true,
+    );
     // neither
     expect(await svc({ admins: null }).check('admin', person, ctx({ isGroupAdmin: false }))).toBe(
       false,
     );
   });
   it('not_banned fails for banned users', async () => {
-    expect(await svc({ banned: ['@bob'] }).check('not_banned', person, ctx())).toBe(false);
+    expect(await svc({ banned: ['telegram:1'] }).check('not_banned', person, ctx())).toBe(false);
     expect(await svc({ banned: [] }).check('not_banned', person, ctx())).toBe(true);
   });
   it('checkAll requires every permission (AND)', async () => {
-    const s = svc({ allowed: ['@bob'], banned: [] });
+    const s = svc({ allowIds: [1], banned: [] });
     expect(
       await s.checkAll(['allowed_user', 'not_banned'], person, ctx({ isGroupAdmin: true })),
     ).toBe(true);

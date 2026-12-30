@@ -453,7 +453,10 @@ export class LinkMediaService {
       ) {
         return null;
       }
-      if (!quotaBypass && !(await this.quota.reserveMedia(chatId, cached.byteSize ?? 0)).allowed) {
+      const reservation = quotaBypass
+        ? undefined
+        : await this.quota.reserveMedia(chatId, cached.byteSize ?? 0);
+      if (reservation && !reservation.allowed) {
         return { messageIds: [], mediaDetected: true, quotaDenied: true };
       }
       await this.storage.linkMediaCache
@@ -470,9 +473,9 @@ export class LinkMediaService {
         );
       } catch (err) {
         log.warn({ err }, 'cached media send failed');
-        if (!quotaBypass) {
+        if (!quotaBypass && (isInvalidTelegramFileReference(err) || uploadRejected(err))) {
           await this.quota
-            .releaseMedia(chatId, cached.byteSize ?? 0)
+            .releaseMedia(chatId, cached.byteSize ?? 0, reservation?.reservationId)
             .catch((releaseErr) => log.warn({ err: releaseErr }, 'media quota rollback failed'));
         }
         if (isInvalidTelegramFileReference(err)) {
@@ -948,7 +951,10 @@ export class LinkMediaService {
     if (size > this.cfg.maxUploadBytes) {
       return { status: 'size_exceeded', sizeBytes: size, maxSizeBytes: this.cfg.maxUploadBytes };
     }
-    if (!input.quotaBypass && !(await this.quota.reserveMedia(input.chatId, size)).allowed) {
+    const reservation = input.quotaBypass
+      ? undefined
+      : await this.quota.reserveMedia(input.chatId, size);
+    if (reservation && !reservation.allowed) {
       return { status: 'quota_denied' };
     }
 
@@ -990,9 +996,9 @@ export class LinkMediaService {
         ...(videoMeta ? { video: videoMeta } : {}),
       });
     } catch (err) {
-      if (!input.quotaBypass) {
+      if (!input.quotaBypass && uploadRejected(err)) {
         await this.quota
-          .releaseMedia(input.chatId, size)
+          .releaseMedia(input.chatId, size, reservation?.reservationId)
           .catch((releaseErr) => log.warn({ err: releaseErr }, 'media quota rollback failed'));
       }
       throw err;
@@ -1002,7 +1008,6 @@ export class LinkMediaService {
     const brainContext = [caption, contextText].filter(Boolean).join(' | ') || undefined;
     if (sentMedia.fileId && input.cacheKey) {
       const now = new Date();
-      const isAv = sendKind === 'audio' || sendKind === 'video';
       const isVisual = sendKind === 'image' || sendKind === 'gif' || sendKind === 'video';
       await this.storage.linkMediaCache
         .upsert({
@@ -1018,7 +1023,7 @@ export class LinkMediaService {
           ...(caption ? { caption } : {}),
           byteSize: size,
           ...(input.durationSec ? { durationSeconds: input.durationSec } : {}),
-          ...(isAv && contextText ? { transcript: contextText } : {}),
+          ...(input.sendKind === 'audio' && contextText ? { transcript: contextText } : {}),
           ...(isVisual && contextText ? { visionSummary: contextText } : {}),
           createdAt: now,
           lastUsedAt: now,
@@ -1063,7 +1068,8 @@ export class LinkMediaService {
     // v5 invalidates captions whose external @handles could become unrelated Telegram mentions;
     // v4 invalidated pre-social-metadata captions and v3 excluded stale mono-carousel entries.
     const normalized = mediaUrlKey(value) ?? value;
-    return createHash('sha256').update('link-media:v5\0').update(normalized).digest('hex');
+    // v6 distinguishes a visual description from an actual transcript of spoken words.
+    return createHash('sha256').update('link-media:v6\0').update(normalized).digest('hex');
   }
 }
 
@@ -1200,4 +1206,10 @@ function processIsAlive(pid: number): boolean {
   } catch (err) {
     return (err as NodeJS.ErrnoException).code !== 'ESRCH';
   }
+}
+
+/** On a lost response Telegram may already have the file. Keep its reservation pending reconciliation. */
+function uploadRejected(err: unknown): boolean {
+  const code = err && typeof err === 'object' && 'error_code' in err ? err.error_code : undefined;
+  return typeof code === 'number' && [400, 401, 403, 404, 413, 429].includes(code);
 }

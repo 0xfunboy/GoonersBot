@@ -6,51 +6,37 @@ import { MemoryItemsRepo } from '../src/storage/repositories/memoryItems.js';
 import { fakeStorage } from './helpers.js';
 
 describe('terms-decline privacy cleanup', () => {
-  it('clears legacy and durable memory/social data before recording the refusal', async () => {
-    const deleteMessages = vi.fn().mockResolvedValue(undefined);
-    const deleteFacts = vi.fn().mockResolvedValue(undefined);
-    const deleteModes = vi.fn().mockResolvedValue(undefined);
-    const scrubPii = vi.fn().mockResolvedValue(undefined);
-    const findUser = vi.fn().mockResolvedValue({ telegramId: 42 });
-    const redactInbox = vi.fn().mockResolvedValue(2);
-    const deleteMemory = vi.fn().mockResolvedValue(3);
-    const deleteSocial = vi.fn().mockResolvedValue({ membersDeleted: 2, chatStatesUpdated: 2 });
-    const recordDecline = vi.fn().mockResolvedValue(undefined);
-    const terms = new TermsService(
-      fakeStorage({
-        messages: { deleteByUser: deleteMessages },
-        facts: { deleteByUser: deleteFacts },
-        modes: { deleteByCreator: deleteModes },
-        users: { scrubPii, findByHandle: findUser },
-        memoryItems: { deleteByHandleEverywhere: deleteMemory },
-        socialProfiles: { deleteByHandleEverywhere: deleteSocial },
-        terms: { decline: recordDecline },
-        updateInbox: { redactByActor: redactInbox },
-      }),
+  it('fences consent before erasing by verified actor and historical aliases, including both games', async () => {
+    const decline = vi.fn().mockResolvedValue(17);
+    const completeErasure = vi.fn();
+    const eraseWork = vi.fn();
+    const erase = vi.fn();
+    const aliases = ['@old', '@current'];
+    const storage = fakeStorage({
+      messages: { deleteByUser: erase },
+      facts: { deleteByUser: erase },
+      modes: { deleteByCreator: erase },
+      users: { listAliasesByTelegramId: vi.fn().mockResolvedValue(aliases), scrubActor: erase },
+      memoryItems: { deleteByHandleEverywhere: erase },
+      socialProfiles: { deleteByHandleEverywhere: erase },
+      terms: { decline, completeErasure },
+      updateInbox: { redactByActor: erase },
+      paroliere: { eraseActor: vi.fn() },
+      cruciverba: { eraseActor: vi.fn() },
+      eraseMemoryDerivedData: vi.fn(),
+    });
+    const terms = new TermsService(storage, eraseWork);
+    await terms.decline('@recycled', 42);
+    expect(decline).toHaveBeenCalledWith('@recycled', 42);
+    expect(decline.mock.invocationCallOrder[0]).toBeLessThan(
+      eraseWork.mock.invocationCallOrder[0]!,
     );
-
-    await terms.decline('@Alice');
-
-    for (const cleanup of [
-      deleteMessages,
-      deleteFacts,
-      deleteModes,
-      scrubPii,
-      deleteMemory,
-      deleteSocial,
-    ]) {
-      expect(cleanup).toHaveBeenCalledOnce();
-      expect(cleanup).toHaveBeenCalledWith('@Alice');
-      expect(cleanup.mock.invocationCallOrder[0]).toBeLessThan(
-        recordDecline.mock.invocationCallOrder[0]!,
-      );
-    }
-    expect(recordDecline).toHaveBeenCalledWith('@Alice');
-    expect(findUser).toHaveBeenCalledWith('@Alice');
-    expect(redactInbox).toHaveBeenCalledWith(42);
-    expect(redactInbox.mock.invocationCallOrder[0]).toBeLessThan(
-      recordDecline.mock.invocationCallOrder[0]!,
-    );
+    expect(storage.eraseMemoryDerivedData).toHaveBeenCalledWith(42, aliases);
+    expect(storage.paroliere.eraseActor).toHaveBeenCalledWith(42, aliases);
+    expect(storage.cruciverba.eraseActor).toHaveBeenCalledWith(42, aliases);
+    expect(erase).toHaveBeenCalledWith('@old');
+    expect(erase).not.toHaveBeenCalledWith('@recycled');
+    expect(completeErasure).toHaveBeenCalledWith(42, 17, aliases);
   });
 
   it('hard-deletes every memory status tied to the handle across chats', async () => {

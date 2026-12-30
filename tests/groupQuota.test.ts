@@ -58,8 +58,9 @@ describe('GroupQuotaService', () => {
   it('preflights without consuming and rolls a failed delivery reservation back', async () => {
     const { service } = quotaService();
     expect(await service.canReserveMedia(-100, 1024)).toMatchObject({ allowed: true });
-    expect(await service.reserveMedia(-100, 1024)).toMatchObject({ allowed: true });
-    await service.releaseMedia(-100, 1024);
+    const hold = await service.reserveMedia(-100, 1024);
+    expect(hold).toMatchObject({ allowed: true });
+    await service.releaseMedia(-100, 1024, hold.reservationId);
     const report = await service.getReport(-100);
     expect(report.daily.media).toBe(0);
     expect(report.daily.mediaBytes).toBe(0);
@@ -196,5 +197,51 @@ describe('GroupQuotaService', () => {
     const status2 = await service.getMediaQuotaStatus(-100);
     expect(status2.nearLimit).toBe(true);
     expect(status2.remainingMb).toBeLessThanOrEqual(200);
+  });
+});
+
+describe('reservation ownership and window boundaries', () => {
+  it.each(['2026-03-28T22:59:59.900Z', '2026-10-24T21:59:59.900Z'])(
+    'ignores a late release at local midnight %s',
+    async (date) => {
+      let now = new Date(date);
+      const { service } = quotaService(() => now);
+      const old = await service.reserveMedia(-100, 700);
+      now = new Date(now.getTime() + 200);
+      const current = await service.reserveMedia(-100, 700);
+      expect(old.reservationId).not.toBe(current.reservationId);
+      await service.releaseMedia(-100, 700, old.reservationId);
+      expect((await service.getReport(-100)).daily).toMatchObject({ media: 1, mediaBytes: 700 });
+      await service.releaseMedia(-100, 700, current.reservationId);
+      await service.reserveMedia(-100, 350);
+      await service.releaseMedia(-100, 700, current.reservationId);
+      expect((await service.getReport(-100)).daily).toMatchObject({ media: 1, mediaBytes: 350 });
+    },
+  );
+
+  it.each(['2026-03-29T00:59:59.900Z', '2026-10-25T00:59:59.900Z', '2026-03-29T10:14:59.900Z'])(
+    'keeps elapsed cooldown across %s',
+    async (date) => {
+      let now = new Date(date);
+      const { service } = quotaService(() => now);
+      const req = { chatId: -100, telegramId: 42, passive: false };
+      const admitted = await service.admitConversation(req);
+      now = new Date(now.getTime() + 200);
+      expect(await service.admitConversation(req)).toMatchObject({
+        allowed: false,
+        reason: 'user_cooldown',
+      });
+      await service.recordLlmTokens(-100, 120, admitted.tokenReservation, admitted.reservationId);
+      await service.recordLlmTokens(-100, 120, admitted.tokenReservation, admitted.reservationId);
+      expect((await service.getReport(-100)).daily.llmTokens).toBe(120);
+    },
+  );
+
+  it('distinguishes a permanent oversize file from temporary exhaustion', async () => {
+    const { service } = quotaService();
+    expect(await service.reserveMedia(-100, 101 * 1024 * 1024)).toMatchObject({
+      allowed: false,
+      exceedsPlan: true,
+    });
   });
 });

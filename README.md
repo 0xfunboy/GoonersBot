@@ -143,9 +143,9 @@ pnpm build && pnpm start
 
 1. Create a bot with [@BotFather](https://t.me/BotFather) and copy the token into `TELEGRAM_BOT_TOKEN`.
 2. Add the bot to your group.
-3. Put the deployer's `@handle` in `ADMIN_HANDLES` as the bootstrap/root bot admin. Root handles can
-   then promote additional bot admins with `/admin` using immutable Telegram user IDs. `ALLOWED_HANDLES=*`
-   lets everyone chat.
+3. Put the verified deployer ID in `ADMIN_TELEGRAM_IDS`. Set `ALLOWED_TELEGRAM_IDS` for restricted
+   deployments. Keep `ADMIN_HANDLES` for public contact details only. Existing deployments should
+   review the [identity migration](docs/IDENTITA_GOONEURO.md) and [release checklist](docs/RILASCIO_GOONEURO.md) before startup.
 
 By default Telegram bots run with Privacy Mode ON: the bot only receives commands, replies to its own
 messages, and messages that mention it. Make the bot a group admin or disable Privacy Mode in
@@ -290,7 +290,7 @@ illegal, no doxxing. NSFW is opt-in per chat and meant for private, consenting a
 
 ## Commands
 
-GoonersBot currently registers **60 static slash commands**, plus any dynamic commands installed by
+GoonersBot currently registers **67 static slash commands**, plus any dynamic commands installed by
 Capability Forge. The complete reference is generated from the same command registry and detailed
 help catalog used by the runtime, so syntax, aliases and access requirements are not maintained in a
 second handwritten table.
@@ -302,8 +302,8 @@ second handwritten table.
   `pnpm docs:commands` in Italian, English and Spanish.
 - Runtime-only dynamic commands: `/capabilities` lists the capabilities currently installed by
   `/learn`.
-- `admin` means group admin **or** bot admin. `bot admin` means either a bootstrap/root handle in
-  `ADMIN_HANDLES` or a runtime `/admin` grant persisted by immutable Telegram user ID; `learn admin`
+- `admin` means group admin **or** bot admin. `bot admin` means either a bootstrap/root ID in
+  `ADMIN_TELEGRAM_IDS` or a runtime `/admin` grant persisted by immutable Telegram user ID; `learn admin`
   also includes immutable local-development admin IDs.
 - Admins can delete any bot message by replying to it with `/del` (or `/del@botname`), which also deletes the invoking command message.
 - `/anime <title>` is the release/catalog command. AnimeUnity/HentaiSaturn availability and rehost
@@ -329,7 +329,7 @@ never replies and nothing is generated for them.
   silent.
 - **Bot admins**: `/admin @username` or reply + `/admin` creates a Mongo-backed grant keyed by the
   immutable Telegram user ID; `/unadmin` revokes runtime grants and `/admins` lists root/runtime admins.
-  Bootstrap `ADMIN_HANDLES` remain non-revocable from Telegram.
+  Bootstrap `ADMIN_TELEGRAM_IDS` remain non-revocable from Telegram.
 - **Approving**: a bot admin runs `/approve` inside a group to approve it, or `/approve <id>` from
   anywhere (negative id = chat, positive id = user). `/unapprove` and `/approved` manage the list.
 - Approval alone does not schedule background work. On boot the bot audits every approved group
@@ -417,9 +417,10 @@ Add your own with `/addmode <description>` (the mode name is the first sentence)
 
 ## Voice (TTS and STT)
 
-- STT: a local whisper.cpp build transcribes incoming voice notes, audio files, videos and round
-  video-notes. ffmpeg extracts the audio track from video containers, so the brain reads them as
-  text and stores them as context. No cloud, modest CPU.
+- Reply to a supported voice note, audio or video with `/trascrivi` or `/stt` for local whisper.cpp
+  transcription. Optional `txt`, `srt`, `vtt` and time queries use the available transcript and
+  recorded timecodes. Processing requires consent and an addressed request. The optional remote
+  transcription route requires `/trascrivi remoto` on your own voice note in your private chat.
 - TTS: an OpenAI-compatible `/v1/audio/speech` server (for example
   [Kokoro-FastAPI](https://github.com/remsky/Kokoro-FastAPI)) synthesizes replies. The bot finalizes
   the clip as Telegram OGG/Opus with a short silent tail (`TTS_TAIL_PADDING_MS`) when ffmpeg is
@@ -427,7 +428,7 @@ Add your own with `/addmode <description>` (the mode name is the first sentence)
 - The bot replies with a voice note when you sent it one (`TTS_REPLY_TO_VOICE`), or occasionally on
   its own (`TTS_AUTO_VOICE_PROBABILITY`).
 - `/voice` voices the last chat message, or the replied-to message when used as a reply.
-- Multilingual: the TTS voice and whisper language follow the chat language (it `im_nicola`, en
+- Multilingual: Whisper defaults to language detection. TTS follows the chat language (it `im_nicola`, en
   `am_michael`, es `em_alex`; no Russian voice, so it falls back to the default).
 
 ```bash
@@ -442,7 +443,7 @@ STT_ENABLED=true                 # paths default to the vendor/ build
 ```
 
 Verify the round-trip with `pnpm tsx scripts/smoke-voice.ts`. The default whisper model is `base`
-(multilingual, ~142 MB); set `WHISPER_MODEL` to `small` for better Italian at a bit more CPU. No GPU
+(multilingual, ~142 MB); set `WHISPER_MODEL` to the path of a compatible weights file. No GPU
 required.
 
 ---
@@ -1194,8 +1195,8 @@ The tables below list the common vars; see `.env.example` for the full set with 
 | -------------------- | ------------------------------------- | -------------------------------------------------------------------------------------------- |
 | `TELEGRAM_BOT_TOKEN` | required                              | Token from @BotFather.                                                                       |
 | `BOT_USERNAME`       | `GoonersBot`                          | Hint only; the real username is resolved at boot.                                            |
-| `ALLOWED_HANDLES`    | `*`                                   | Comma `@handles` allowed to use the bot. Empty or `*` means everyone.                        |
-| `ADMIN_HANDLES`      | none                                  | Bootstrap/root bot-admin `@handles`; runtime grants use `/admin` and immutable Telegram IDs. |
+| `ALLOWED_TELEGRAM_IDS` | none | Optional allowlist of verified user IDs. Review the migration guide before replacing a legacy list. |
+| `ADMIN_TELEGRAM_IDS` | none | Root administrators by numeric Telegram ID. Runtime grants use `/admin`. |
 | `MONGO_URI`          | `mongodb://127.0.0.1:27017/goonerbot` | Connection string.                                                                           |
 | `MONGO_DB`           | `goonerbot`                           | Database name.                                                                               |
 | `NODE_ENV`           | `development`                         | `production` gives JSON logs.                                                                |
@@ -1219,7 +1220,7 @@ The tables below list the common vars; see `.env.example` for the full set with 
 | `LLM_VISION_MODEL`                                                        | none                     | Enables image and video-frame understanding.                            |
 | `LLM_VISION_ENDPOINT_URL`                                                 | none                     | Full dedicated vision endpoint, e.g. GemRouter `/v1/vision`.            |
 | `LLM_VISION_BASE_URL` / `LLM_VISION_API_KEY`                              | none                     | Separate chat-compatible vision base; empty reuses the main one.        |
-| `LLM_TRANSCRIPTION_MODEL`                                                 | none                     | Remote STT fallback; local whisper covers this otherwise.               |
+| `LLM_TRANSCRIPTION_MODEL`                                                 | none                     | Optional explicit private remote transcription.               |
 | `LLM_TTS_MODEL` / `LLM_IMAGE_MODEL`                                       | none                     | Enable remote TTS / image generation if your backend has them.          |
 | `LLM_FALLBACK_BASE_URL` / `LLM_FALLBACK_MODEL` / `LLM_FALLBACK_API_KEY`   | none                     | Fallback chat endpoint when the primary throws.                         |
 | `LLM_ROUTER_FALLBACK_MODELS`                                              | none                     | Ordered alternative models on the primary gateway, reusing its URL/key. |
@@ -1321,7 +1322,7 @@ GoonersBot is built for an authorized, self-hosted deployment.
 | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Secrets         | Only in `.env` (gitignored). No hardcoded tokens or keys in source. The LLM key is sent as a Bearer header and never logged.                                                                                                                                                    |
 | Logging         | Structured (pino). The bot token, LLM key and Mongo URI are never logged.                                                                                                                                                                                                       |
-| Auth            | Centralized permission service. Bootstrap admins come from `ADMIN_HANDLES`; runtime bot-admin grants are persisted by immutable Telegram ID. Control commands require group admin or bot admin; `/ban` and `/admin` require bot admin. Callback queries are permission-checked. |
+| Auth            | Centralized permission service. Bootstrap admins come from `ADMIN_TELEGRAM_IDS`; runtime bot-admin grants are persisted by immutable Telegram ID. Control commands require group admin or bot admin; `/ban` and `/admin` require bot admin. Callback queries are permission-checked. |
 | Bans            | Gated on commands and in the message handler; timed bans auto-expire.                                                                                                                                                                                                           |
 | NoSQL injection | Mongo queries use fixed field names with user input only as scalar values; no `$where` or `eval`; ids guarded by `ObjectId.isValid`.                                                                                                                                            |
 | Rate limiting   | Per-user command cooldown, plan-aware per-group anti-flood, durable hourly/daily quotas, a serial three-RPM mining lane, globally serialized image jobs, usage limits and media download caps.                                                                                  |
@@ -1330,7 +1331,7 @@ GoonersBot is built for an authorized, self-hosted deployment.
 | Content safety  | NSFW is opt-in per chat with non-negotiable hard limits in the system prompt.                                                                                                                                                                                                   |
 
 Prompt-injection and jailbreak attempts in user messages are mitigated by system-prompt guardrails
-but not eliminated; treat model output as untrusted. Keep `ADMIN_HANDLES` tight and Mongo off the
+but not eliminated; treat model output as untrusted. Keep `ADMIN_TELEGRAM_IDS` tight and Mongo off the
 public network. To report a vulnerability, open a private security advisory on the repository.
 
 ---
@@ -1360,7 +1361,7 @@ pnpm tsx scripts/smoke-search.ts        # SearXNG query and grounding gating
 
 | Symptom                               | Cause and fix                                                                                                                           |
 | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `/start` says you cannot do that here | You are neither a group admin nor a bot admin. Add the bootstrap handle to `ADMIN_HANDLES` or have a bot admin grant you with `/admin`. |
+| `/start` says you cannot do that here | You are neither a group admin nor a bot admin. Add the verified numeric ID to `ADMIN_TELEGRAM_IDS` or have a bot admin grant you with `/admin`. |
 | Bot ignores normal messages           | Privacy Mode is ON. Disable it in @BotFather (then re-add the bot) or make the bot a group admin.                                       |
 | Replies in the wrong language         | Existing chats keep their stored language; run `/language`. New chats use `DEFAULT_LANGUAGE`.                                           |
 | A capability is unavailable           | The relevant `LLM_*_MODEL` is not set (vision, image, transcription). Set it or ignore.                                                 |

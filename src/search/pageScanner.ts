@@ -14,6 +14,8 @@ export interface PageSummary {
   requestedUrl?: string;
   inspectedAt?: string;
   extractedTextSha256?: string;
+  extraction?: 'html' | 'jina_reader' | 'rendered';
+  truncated?: boolean;
   title: string;
   text: string;
   facts: string[];
@@ -440,14 +442,12 @@ export class PageScanner {
       const title = normalizeText(
         $('meta[property="og:title"]').attr('content') || $('title').first().text(),
       ).slice(0, 180);
-      const mainText = normalizeText(
-        [
-          $('meta[name="description"]').attr('content') ?? '',
-          $('meta[property="og:description"]').attr('content') ?? '',
-          $('main').text() || $('article').text() || $('body').text(),
-        ].join(' '),
-      ).slice(0, 4_500);
-      let text = mainText;
+      // A meta description or title may repeat the search snippet. Neither proves body access.
+      $('nav,footer,header,aside,template,[hidden],[aria-hidden="true"]').remove();
+      const mainText = normalizeText($('main').text() || $('article').text() || $('body').text());
+      let text = mainText.slice(0, 4_500);
+      let truncated = mainText.length > text.length;
+      let extraction: PageSummary['extraction'] = 'html';
       let finalTitle = title;
       if (text.length < 150) {
         const jinaFallback = await fetchViaJinaReader(
@@ -459,9 +459,12 @@ export class PageScanner {
         if (jinaFallback && jinaFallback.text.length >= 150) {
           text = jinaFallback.text;
           finalTitle = jinaFallback.title || finalTitle;
+          truncated = Boolean(jinaFallback.truncated);
+          extraction = 'jina_reader';
         }
       }
 
+      if (!text.trim() || text.trim() === finalTitle.trim()) return null;
       const outboundLinks = $('a[href]')
         .map((_, el) => absolutize($(el).attr('href') ?? '', finalUrl))
         .get()
@@ -474,6 +477,8 @@ export class PageScanner {
         inspectedAt: new Date().toISOString(),
         extractedTextSha256: createHash('sha256').update(text).digest('hex'),
         title: finalTitle,
+        truncated,
+        extraction,
         text,
         facts: extractFacts(text),
         outboundLinks,
@@ -547,12 +552,15 @@ async function fetchViaJinaReader(
       .replace(/^Markdown Content:.*$/m, '')
       .trim();
 
-    const text = normalizeText(clean).slice(0, 4_500);
+    const body = normalizeText(clean);
+    const text = body.slice(0, 4_500);
     if (text.length < 50) return null;
 
     return {
       url,
       requestedUrl: url,
+      extraction: 'jina_reader',
+      truncated: body.length > text.length,
       inspectedAt: new Date().toISOString(),
       extractedTextSha256: createHash('sha256').update(text).digest('hex'),
       title,

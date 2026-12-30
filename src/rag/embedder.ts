@@ -2,11 +2,14 @@ import type { EmbeddingsConfig } from '../config/index.js';
 import type { LLMProvider } from '../providers/llm/types.js';
 import { childLogger } from '../utils/logger.js';
 
+import type { EmbeddingBatch } from './types.js';
+
 const log = childLogger('embedder');
 
 export interface Embedder {
   readonly enabled: boolean;
   embed(texts: string[]): Promise<number[][]>;
+  embedBatch?(texts: string[]): Promise<EmbeddingBatch>;
 }
 
 const EMBEDDER_FAILURE_COOLDOWN_MS = 60_000;
@@ -24,17 +27,29 @@ export class LLMEmbedder implements Embedder {
   }
 
   async embed(texts: string[]): Promise<number[][]> {
-    if (!this.enabled || !this.llm.embed || texts.length === 0) return [];
+    return (await this.embedBatch(texts)).vectors;
+  }
+
+  async embedBatch(texts: string[]): Promise<EmbeddingBatch> {
+    if (!this.enabled || texts.length === 0) return { vectors: [] };
     try {
-      const vectors = await this.llm.embed(texts);
-      return vectors.map((v) => (v.length === this.cfg.dim ? v : []));
+      const batch: EmbeddingBatch = this.llm.embedBatch
+        ? await this.llm.embedBatch(texts)
+        : { vectors: (await this.llm.embed?.(texts)) ?? [] };
+      if (
+        batch.vectors.length !== texts.length ||
+        batch.vectors.some((v) => v.length !== this.cfg.dim || !v.every(Number.isFinite)) ||
+        (batch.space && batch.space.dim !== this.cfg.dim)
+      )
+        return { vectors: [] };
+      return batch;
     } catch (err) {
       this.retryAt = Date.now() + EMBEDDER_FAILURE_COOLDOWN_MS;
       log.warn(
         { err, cooldownMs: EMBEDDER_FAILURE_COOLDOWN_MS },
         'embedding endpoint unavailable; cooling down before retry (falling back to keyword retrieval)',
       );
-      return [];
+      return { vectors: [] };
     }
   }
 }

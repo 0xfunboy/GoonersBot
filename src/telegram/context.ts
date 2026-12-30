@@ -1,14 +1,39 @@
 import { readFile, stat } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import type { Context } from 'grammy';
-import type { MessageEntity } from 'grammy/types';
+import type { Message, MessageEntity } from 'grammy/types';
 import type { ChatContext, IncomingMessage, MessageAttachment, Person } from '../domain/types.js';
 import { fallbackHandle, normalizeHandle } from '../utils/handles.js';
 import { childLogger } from '../utils/logger.js';
+import { requestsOcr } from '../documents/documentProcessor.js';
 
 const log = childLogger('tg-context');
 
-const MAX_MEDIA_BYTES = 20 * 1024 * 1024; // 20MB safety cap on downloads
+export const MAX_MEDIA_BYTES = 20 * 1024 * 1024; // 20MB safety cap on downloads
+
+/** Match both scopes before using any embedded reply fields, even the sender or caption. */
+export function scopedReply(message: Message | undefined): Message | undefined {
+  const reply = message?.reply_to_message;
+  if (!reply || (message?.message_thread_id ?? null) !== (reply.message_thread_id ?? null)) return;
+  if (
+    message?.chat?.id !== undefined &&
+    reply.chat?.id !== undefined &&
+    message.chat.id !== reply.chat.id
+  )
+    return;
+  // The protected owner-only mailbox and its confirmation tokens must never become model context.
+  if (isConfidentialReply(reply)) return;
+  return reply;
+}
+export function isConfidentialReply(reply: Message): boolean {
+  const text = reply.text ?? reply.caption ?? '';
+  return Boolean(
+    (reply.has_protected_content && reply.from?.is_bot) ||
+    /^\/(?:posta|mail)(?:@\w+)?(?:\s|$)/iu.test(text) ||
+    (reply.from?.is_bot &&
+      /(?:\/posta (?:conferma|annulla)\b|EMAIL (?:RICEVUTA|INVIATA) \(Gooneuro\))/u.test(text)),
+  );
+}
 
 export function buildPerson(ctx: Context): Person | null {
   const from = ctx.from;
@@ -41,16 +66,17 @@ export function isBotAddressed(
     text.toLowerCase().includes('@gooneurobot') ||
     text.toLowerCase().includes('@goneurobot') ||
     text.toLowerCase().includes('@goonersbot');
-  const repliedFrom = msg.reply_to_message?.from;
+  const repliedFrom = scopedReply(msg)?.from;
   const isMeId = ctx.me?.id !== undefined && repliedFrom?.id === ctx.me.id;
   const repliedUsername = repliedFrom?.username?.toLowerCase();
   const replyToBot =
     repliedFrom?.is_bot === true &&
-    (isMeId ||
-      repliedUsername === cleanBotUsername ||
-      repliedUsername === 'gooneurobot' ||
-      repliedUsername === 'goneurobot' ||
-      repliedUsername === 'goonersbot');
+    (ctx.me?.id !== undefined
+      ? isMeId
+      : repliedUsername === cleanBotUsername ||
+        repliedUsername === 'gooneurobot' ||
+        repliedUsername === 'goneurobot' ||
+        repliedUsername === 'goonersbot');
   return { mentioned: isPrivate || hasMention || replyToBot, replyToBot };
 }
 
@@ -74,7 +100,8 @@ export async function buildChatContext(
   if (!chat) return null;
   const { mentioned, replyToBot } = isBotAddressed(ctx, botUsername);
   const isGroup = chat.type === 'group' || chat.type === 'supergroup';
-  const repliedFrom = ctx.message?.reply_to_message?.from;
+  const reply = scopedReply(ctx.message);
+  const repliedFrom = reply?.from;
 
   const text = ctx.message?.text ?? ctx.message?.caption ?? '';
   const out: ChatContext = {
@@ -88,7 +115,7 @@ export async function buildChatContext(
   if ('title' in chat && chat.title) out.chatName = chat.title;
   // `ctx.message` is absent on callback queries, while `ctx.msg` resolves both ordinary and
   // callback-origin messages. Keeping the topic here is essential for resumable background jobs.
-  const originMessage = ctx.msg;
+  const originMessage = ctx.msg ?? ctx.message;
   if (originMessage?.message_thread_id !== undefined)
     out.threadId = originMessage.message_thread_id;
   if (originMessage?.message_id !== undefined) out.messageId = originMessage.message_id;
@@ -100,10 +127,10 @@ export async function buildChatContext(
     if (repliedFrom.first_name) out.repliedToFirstName = repliedFrom.first_name;
     if (repliedFrom.last_name) out.repliedToLastName = repliedFrom.last_name;
   }
-  if (ctx.message?.reply_to_message?.message_id !== undefined) {
-    out.repliedToMessageId = ctx.message.reply_to_message.message_id;
+  if (reply?.message_id !== undefined) {
+    out.repliedToMessageId = reply.message_id;
   }
-  const repliedText = ctx.message?.reply_to_message?.text ?? ctx.message?.reply_to_message?.caption;
+  const repliedText = reply?.text ?? reply?.caption;
   if (repliedText) out.repliedToText = repliedText;
   return out;
 }
@@ -115,18 +142,24 @@ export function extractMentions(text: string): string[] {
 }
 
 /** Download a Telegram file by file_id into a Buffer (with size cap). */
-async function downloadFile(
-  ctx: Context,
+export async function downloadFile(
+  ctx: Pick<Context, 'api'>,
   fileId: string,
-  declaredSize?: number,
+  declaredSize: number | undefined,
+  signal: AbortSignal,
+  onTooLarge: () => void,
 ): Promise<Buffer | null> {
   if (declaredSize !== undefined && declaredSize > MAX_MEDIA_BYTES) {
+    onTooLarge();
     log.debug({ size: declaredSize }, 'media exceeds inbound analysis cap; skipping download');
     return null;
   }
   try {
-    const file = await ctx.api.getFile(fileId);
+    signal.throwIfAborted();
+    const file = await ctx.api.getFile(fileId, signal as Parameters<typeof ctx.api.getFile>[1]);
+    signal.throwIfAborted();
     if (file.file_size && file.file_size > MAX_MEDIA_BYTES) {
+      onTooLarge();
       log.warn({ size: file.file_size }, 'media exceeds size cap; skipping download');
       return null;
     }
@@ -136,20 +169,24 @@ async function downloadFile(
     if (file.file_path && isAbsolute(file.file_path)) {
       const metadata = await stat(file.file_path).catch(() => null);
       if (!metadata?.isFile() || metadata.size > MAX_MEDIA_BYTES) {
+        if (metadata?.isFile()) onTooLarge();
         if (metadata?.isFile())
           log.warn({ size: metadata.size }, 'local Telegram media exceeds size cap; skipping read');
         return null;
       }
-      const buffer = await readFile(file.file_path);
+      const buffer = await readFile(file.file_path, { signal });
+      if (buffer.byteLength > MAX_MEDIA_BYTES) onTooLarge();
       return buffer.byteLength <= MAX_MEDIA_BYTES ? buffer : null;
     }
 
+    if (!file.file_path) return null;
     const token = ctx.api.token;
     const url = `https://api.telegram.org/file/bot${token}/${file.file_path}`;
-    const res = await fetch(url);
+    const res = await fetch(url, { signal });
     if (!res.ok) return null;
     const contentLength = Number(res.headers.get('content-length'));
     if (Number.isFinite(contentLength) && contentLength > MAX_MEDIA_BYTES) {
+      onTooLarge();
       await res.body?.cancel().catch(() => undefined);
       log.warn({ size: contentLength }, 'media response exceeds size cap; skipping download');
       return null;
@@ -164,6 +201,7 @@ async function downloadFile(
         if (done) break;
         total += value.byteLength;
         if (total > MAX_MEDIA_BYTES) {
+          onTooLarge();
           await reader.cancel().catch(() => undefined);
           log.warn({ size: total }, 'media body exceeds size cap; aborting download');
           return null;
@@ -175,130 +213,112 @@ async function downloadFile(
     }
     return Buffer.concat(chunks, total);
   } catch (err) {
-    log.warn({ err }, 'file download failed');
+    if (signal.aborted) signal.throwIfAborted();
+    log.warn({ reason: err instanceof Error ? err.name : 'unknown' }, 'file download failed');
     return null;
   }
 }
 
-/**
- * Build the IncomingMessage. Image is downloaded only when the bot is addressed; voice is
- * downloaded per `opts.voice` (so STT can transcribe passive voice notes when enabled).
- */
-export async function buildIncomingMessage(
-  ctx: Context,
-  opts: { image: boolean; voice: boolean; documents?: boolean },
-): Promise<IncomingMessage> {
+export interface IncomingOptions {
+  image: boolean;
+  voice: boolean;
+  documents?: boolean;
+  signal?: AbortSignal;
+  skipReplyMedia?: boolean;
+  skipCurrentMedia?: boolean;
+}
+
+export function buildIncomingMessageMetadata(ctx: Context): IncomingMessage {
   const msg = ctx.message;
   const rawText = msg?.text ?? msg?.caption ?? '';
   const entities = msg?.text !== undefined ? msg.entities : msg?.caption_entities;
-  const text = appendTextLinkUrls(rawText, entities);
-  const timestamp = msg?.date ? new Date(msg.date * 1000) : new Date();
-
-  const out: IncomingMessage = { messageText: text, timestamp };
-  const currentMediaKind = telegramMediaKind(msg);
-  if (currentMediaKind) out.currentMediaKind = currentMediaKind;
-
-  // ---- current-message media ----
-  if (opts.image && msg?.photo && msg.photo.length > 0) {
-    const largest = msg.photo[msg.photo.length - 1];
-    const buf = largest ? await downloadFile(ctx, largest.file_id, largest.file_size) : null;
-    if (buf) {
-      out.imageBuffer = buf;
-      out.imageMime = 'image/jpeg';
-    }
+  const message: IncomingMessage = {
+    messageText: appendTextLinkUrls(rawText, entities),
+    timestamp: msg?.date ? new Date(msg.date * 1000) : new Date(),
+  };
+  if (!msg) return message;
+  const current = telegramMedia(msg);
+  const reply = scopedReply(msg);
+  const replied = reply && telegramMedia(reply);
+  if (current) {
+    message.currentMediaKind = current.kind;
+    if ((current.file_size ?? 0) > MAX_MEDIA_BYTES) message.currentMediaTooLarge = true;
+    if (msg.forward_origin || msg.sender_chat) message.currentMediaForwarded = true;
   }
-  // Voice notes, audio files, videos and round video-notes all feed STT. ffmpeg extracts the
-  // audio track from video containers, so the same transcription path covers every kind.
-  if (opts.voice) {
-    const media = msg?.voice ?? msg?.audio ?? msg?.video ?? msg?.video_note;
-    if (media) {
-      const buf = await downloadFile(
-        ctx,
-        media.file_id,
-        'file_size' in media ? media.file_size : undefined,
+  if (replied) {
+    message.repliedMediaKind = replied.kind;
+    if ((replied.file_size ?? 0) > MAX_MEDIA_BYTES) message.repliedMediaTooLarge = true;
+  }
+  if (reply?.forward_origin || reply?.sender_chat || reply?.is_automatic_forward)
+    message.repliedMediaForwarded = true;
+  return message;
+}
+
+/** Fetch only admitted sources. A video shares one download between vision and speech. */
+export async function buildIncomingMessage(
+  ctx: Context,
+  opts: IncomingOptions,
+): Promise<IncomingMessage> {
+  const out = buildIncomingMessageMetadata(ctx);
+  const msg = ctx.message;
+  const deadline = AbortSignal.timeout(30_000);
+  const signal = opts.signal ? AbortSignal.any([opts.signal, deadline]) : deadline;
+  const load = async (item: Message, source: MessageAttachment['source']) => {
+    const media = telegramMedia(item);
+    if (!media) return;
+    const { kind, file_id, file_size, mime_type, file_name } = media;
+    const video = kind === 'video' || kind === 'video_note' || kind === 'animation';
+    const wanted =
+      kind === 'document'
+        ? opts.documents
+        : kind === 'photo'
+          ? opts.image
+          : video
+            ? opts.voice || opts.image
+            : opts.voice;
+    if (!wanted) return;
+    const current = source === 'current';
+    const buf = await downloadFile(ctx, file_id, file_size, signal, () => {
+      if (current) out.currentMediaTooLarge = true;
+      else out.repliedMediaTooLarge = true;
+    });
+    if (!buf) return;
+    if (kind === 'document') {
+      (out.attachments ??= []).push(toAttachment(buf, file_name, mime_type, file_size, source));
+    } else if (kind === 'photo' && opts.documents && requestsOcr(out.messageText)) {
+      // Explicit local OCR of a photo must not also invoke a vision provider.
+      (out.attachments ??= []).push(
+        toAttachment(buf, 'photo.jpg', 'image/jpeg', file_size, source),
       );
-      if (buf) {
-        out.audioBuffer = buf;
-        out.audioMime = ('mime_type' in media && media.mime_type) || 'application/octet-stream';
-        // A video also carries visual content → keep it so a frame can be extracted for vision.
-        if (msg?.video || msg?.video_note) out.videoBuffer = buf;
-      }
-    }
-  }
-  if (opts.documents && msg?.document && !isAudioOrVideoDocument(msg.document.mime_type)) {
-    const buf = await downloadFile(ctx, msg.document.file_id, msg.document.file_size);
-    if (buf) {
-      out.attachments = [
-        toAttachment(
-          buf,
-          msg.document.file_name,
-          msg.document.mime_type,
-          msg.document.file_size,
-          'current',
-        ),
-      ];
-    }
-  }
-
-  // ---- replied-to media (only when addressed): "chi è/cosa c'è in questo video", "cosa ha detto" ----
-  const replied = msg?.reply_to_message;
-  const repliedMediaKind = telegramMediaKind(replied);
-  if (repliedMediaKind) out.repliedMediaKind = repliedMediaKind;
-  if (opts.image && replied) {
-    const repliedPhoto = replied.photo;
-    if (repliedPhoto && repliedPhoto.length > 0) {
-      const largest = repliedPhoto[repliedPhoto.length - 1];
-      const buf = largest ? await downloadFile(ctx, largest.file_id, largest.file_size) : null;
-      if (buf) {
+    } else if (kind === 'photo') {
+      if (current) {
+        out.imageBuffer = buf;
+        out.imageMime = 'image/jpeg';
+      } else {
         out.repliedImageBuffer = buf;
         out.repliedImageMime = 'image/jpeg';
       }
-    }
-    // video / round video-note / gif-like animation / a video document sent as a file
-    const repliedDoc = replied.document;
-    const repliedDocVideo =
-      repliedDoc && /^video\//.test(repliedDoc.mime_type ?? '') ? repliedDoc : undefined;
-    const repliedVideo =
-      replied.video ?? replied.video_note ?? replied.animation ?? repliedDocVideo;
-    if (repliedVideo) {
-      const buf = await downloadFile(
-        ctx,
-        repliedVideo.file_id,
-        'file_size' in repliedVideo ? repliedVideo.file_size : undefined,
-      );
-      if (buf) out.repliedVideoBuffer = buf;
-    }
-    const repliedDocAudio =
-      repliedDoc && /^audio\//.test(repliedDoc.mime_type ?? '') ? repliedDoc : undefined;
-    const repliedAudio = replied.voice ?? replied.audio ?? repliedDocAudio;
-    if (repliedAudio) {
-      const buf = await downloadFile(
-        ctx,
-        repliedAudio.file_id,
-        'file_size' in repliedAudio ? repliedAudio.file_size : undefined,
-      );
-      if (buf) {
-        out.repliedAudioBuffer = buf;
-        out.repliedAudioMime =
-          ('mime_type' in repliedAudio && repliedAudio.mime_type) || 'application/octet-stream';
+    } else {
+      const mime =
+        mime_type ||
+        (video ? 'video/mp4' : kind === 'voice' ? 'audio/ogg' : 'application/octet-stream');
+      if (video) {
+        if (current) out.videoBuffer = buf;
+        else out.repliedVideoBuffer = buf;
+      }
+      if (!opts.voice || kind === 'animation') return;
+      if (current) {
+        out.audioBuffer = buf;
+        out.audioMime = mime;
+      } else {
+        if (!video) out.repliedAudioBuffer = buf;
+        out.repliedAudioMime = mime;
       }
     }
-    if (opts.documents && repliedDoc && !repliedDocAudio && !repliedDocVideo) {
-      const buf = await downloadFile(ctx, repliedDoc.file_id, repliedDoc.file_size);
-      if (buf) {
-        out.attachments = [
-          ...(out.attachments ?? []),
-          toAttachment(
-            buf,
-            repliedDoc.file_name,
-            repliedDoc.mime_type,
-            repliedDoc.file_size,
-            'reply',
-          ),
-        ];
-      }
-    }
-  }
+  };
+  if (msg && !opts.skipCurrentMedia) await load(msg, 'current');
+  const reply = scopedReply(msg);
+  if (reply && !opts.skipReplyMedia) await load(reply, 'reply');
   return out;
 }
 
@@ -320,32 +340,38 @@ export function appendTextLinkUrls(
   return [text, ...missing].filter(Boolean).join('\n');
 }
 
-function telegramMediaKind(
-  message:
-    | {
-        photo?: unknown;
-        voice?: unknown;
-        audio?: unknown;
-        video?: unknown;
-        video_note?: unknown;
-        animation?: unknown;
-        document?: unknown;
-      }
-    | undefined,
-): IncomingMessage['currentMediaKind'] | undefined {
-  if (!message) return undefined;
-  if (message.photo) return 'photo';
-  if (message.video) return 'video';
-  if (message.video_note) return 'video_note';
-  if (message.animation) return 'animation';
-  if (message.voice) return 'voice';
-  if (message.audio) return 'audio';
-  if (message.document) return 'document';
-  return undefined;
+interface TelegramMedia {
+  kind: NonNullable<IncomingMessage['currentMediaKind']>;
+  duration?: number;
+  file_id: string;
+  file_name?: string;
+  file_size?: number;
+  mime_type?: string;
 }
 
-function isAudioOrVideoDocument(mime: string | undefined): boolean {
-  return /^(audio|video)\//.test(mime ?? '');
+/** Classify both message positions identically, even for audio/video sent as a file. */
+export function telegramMedia(message: Message): TelegramMedia | undefined {
+  const photo = message.photo?.at(-1);
+  if (photo) return { ...photo, kind: 'photo' };
+  if (message.video) return { ...message.video, kind: 'video' };
+  if (message.video_note) return { ...message.video_note, kind: 'video_note' };
+  if (message.animation) return { ...message.animation, kind: 'animation' };
+  if (message.voice) return { ...message.voice, kind: 'voice' };
+  if (message.audio) return { ...message.audio, kind: 'audio' };
+  if (!message.document) return;
+  const doc = message.document;
+  const mime = doc.mime_type?.toLowerCase().split(';')[0]?.trim() ?? '';
+  const name = doc.file_name ?? '';
+  const guess = !mime || mime === 'application/octet-stream';
+  if (
+    /^audio\//.test(mime) ||
+    mime === 'application/ogg' ||
+    (guess && /\.(?:ogg|opus|mp3|wav|m4a|flac|aac)$/i.test(name))
+  )
+    return { ...doc, kind: 'audio' };
+  if (/^video\//.test(mime) || (guess && /\.(?:mp4|mov|mkv|avi|m4v|webm)$/i.test(name)))
+    return { ...doc, kind: 'video' };
+  return { ...doc, kind: 'document' };
 }
 
 function toAttachment(

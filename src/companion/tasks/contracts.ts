@@ -170,6 +170,14 @@ export class TaskAuthorityError extends Error {
   }
 }
 
+/** The transport positively rejected a send and cannot have committed it. */
+export class TaskEffectRejectedError extends Error {
+  constructor(options?: ErrorOptions) {
+    super('Transport rejected the delivery', options);
+    this.name = 'TaskEffectRejectedError';
+  }
+}
+
 export class TaskEffectUnknownError extends Error {
   constructor(
     readonly effectKey: string,

@@ -5,6 +5,7 @@ import {
   CompanionTaskService,
   createRequestContract,
   TaskRetryableError,
+  TaskEffectRejectedError,
   type CompanionTask,
 } from '../src/companion/tasks/index.js';
 
@@ -180,6 +181,81 @@ describe('durable companion task boundaries', () => {
       'contract.scope.chatId': -20,
       'contract.scope.threadId': 3,
       effects: { $not: { $elemMatch: { status: 'pending' } } },
+    });
+  });
+
+  it('releases only an explicitly rejected effect and retains an uncertain outcome on storage failure', async () => {
+    for (const rolledBack of [true, false]) {
+      const task = taskFixture();
+      const finish = vi.fn().mockResolvedValue(true);
+      const rejectEffect = vi.fn().mockResolvedValue(rolledBack);
+      const repository = {
+        recoverExpired: vi.fn().mockResolvedValue(0),
+        claim: vi.fn().mockResolvedValueOnce(task).mockResolvedValue(null),
+        hasAuthority: vi.fn().mockResolvedValue(true),
+        heartbeat: vi.fn().mockResolvedValue(true),
+        beginEffect: vi.fn().mockResolvedValue(true),
+        rejectEffect,
+        finish,
+      } as unknown as CompanionTaskRepository;
+      const service = new CompanionTaskService(repository, {
+        execute: async (ctx) => {
+          try {
+            await ctx.effect('artifact:one', async () => {
+              throw new TaskEffectRejectedError();
+            });
+          } catch (error) {
+            if (!(error instanceof TaskEffectRejectedError)) throw error;
+          }
+          return { status: 'partial', summary: 'Needs another attempt' };
+        },
+      });
+      service.start();
+      try {
+        await vi.waitFor(() => expect(finish).toHaveBeenCalled());
+        expect(rejectEffect).toHaveBeenCalledWith(
+          expect.objectContaining({ id: task.id, fence: task.fence }),
+          'artifact:one',
+        );
+        expect(finish.mock.calls[0]?.[1].status).toBe(rolledBack ? 'partial' : 'delivery_unknown');
+      } finally {
+        await service.stop();
+      }
+    }
+  });
+
+  it('closes the precise clarification without broadening the actor or topic constraints', async () => {
+    const task = taskFixture();
+    task.payload['pending'] = { prompt: 'Quando?' };
+    const findOneAndUpdate = vi.fn().mockResolvedValue(task);
+    const repo = new CompanionTaskRepository({
+      collection: () => ({ findOne: vi.fn().mockResolvedValue(task), findOneAndUpdate }),
+    } as unknown as Db);
+    const scope = { actorTelegramId: 10, chatId: -20, threadId: 3 };
+    expect(
+      await repo.resolveClarification({ taskId: task.id, scope, expectedVersion: 1 }),
+    ).toBeNull();
+    expect(findOneAndUpdate).not.toHaveBeenCalled();
+    await repo.resolveClarification({
+      taskId: task.id,
+      scope,
+      expectedVersion: 2,
+      repliedToMessageId: 99,
+    });
+    expect(findOneAndUpdate.mock.calls[0]?.[0]).toMatchObject({
+      id: task.id,
+      version: 2,
+      fence: 8,
+      messageIds: 99,
+      'contract.scope.threadId': 3,
+      'contract.scope.actorTelegramId': 10,
+      'contract.scope.chatId': -20,
+      'payload.pending': { $exists: true },
+      effects: { $size: 0 },
+    });
+    expect(findOneAndUpdate.mock.calls[0]?.[1]).toMatchObject({
+      $set: { status: 'completed', reason: 'clarification_answered' },
+      $unset: { 'payload.pending': '' },
     });
   });
 

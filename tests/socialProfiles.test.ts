@@ -610,7 +610,10 @@ describe('SocialLearningPipeline mining budget', () => {
       runningJokes: [],
       norms: [],
     }));
-    const extractDetailed = vi.fn(async () => ({ observations: [], degraded: false }));
+    const extractDetailed = vi.fn(async (_input: { existingSocialContext?: string }) => ({
+      observations: [],
+      degraded: false,
+    }));
     const pipeline = new SocialLearningPipeline(
       {
         getContext,

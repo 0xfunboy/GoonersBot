@@ -68,6 +68,7 @@ export class SceneAnalyzer {
     try {
       const model = input.model ?? this.cfg.model;
       const parsed = await this.llm.jsonCompletion({
+        stage: 'scene',
         system,
         prompt,
         schema: sceneSchema,

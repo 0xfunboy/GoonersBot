@@ -1,6 +1,7 @@
 import type { CommandSpec } from '../types.js';
 import { Priority } from '../types.js';
 import { trustedHtml } from '../../../config/i18n.js';
+import { inRollout } from '../../../config/rollout.js';
 import { localBotAutomationPlan } from '../../../capabilities/forge.js';
 import {
   LocalDevelopmentServiceError,
@@ -15,18 +16,34 @@ export const capabilitiesCommand: CommandSpec = {
   permissions: ['allowed_user', 'not_banned'],
   needsTermsAccepted: false,
   priority: Priority.LAST,
-  async handle({ services }) {
+  async handle({ services, context }) {
     const installed = services.capabilities.list();
     const runtime = services.runtimeCapabilitySnapshot();
+    const speech = inRollout(services.config?.env, context.chatId, 'speech');
+    const queue = inRollout(services.config?.env, context.chatId, 'background');
+    const ocr = runtime.some((item) => String(item.id) === 'document_read')
+      ? await services.documents?.ocrStatus()
+      : undefined;
     return {
       text: 'capabilities_list',
       vars: {
         capabilities: trustedHtml(
           [
-            ...runtime.map(
-              (item) =>
-                `<code>${escapeHtml(item.id)}</code> · ${escapeHtml(item.readiness)}${item.reason ? ` — ${escapeHtml(item.reason)}` : ''}`,
+            ...runtime.map((item) =>
+              String(item.id) === 'transcribe' && !speech
+                ? '<code>transcribe</code> · non disponibile in questa chat'
+                : `<code>${escapeHtml(item.id)}</code> · ${escapeHtml(item.readiness)}${item.reason ? ` — ${escapeHtml(item.reason)}` : ''}`,
             ),
+            ...(speech && runtime.some((item) => String(item.id) === 'transcribe')
+              ? [
+                  `/trascrivi · /stt · solo su richiesta · 20 MiB · locale ${services.media.canTranscribe ? 'attivo' : 'non disponibile'} · remoto ${services.media.canTranscribeRemotely && !context.isGroup ? 'solo su richiesta esplicita nel proprio vocale' : 'non disponibile'} · coda audio lunghi ${queue && services.media.canTranscribe ? 'attiva' : 'non disponibile'}`,
+                ]
+              : []),
+            ...(ocr
+              ? [
+                  `OCR locale su richiesta · immagini ${ocr.images ? 'attivo' : 'non disponibile'} · PDF ${ocr.pdf ? 'attivo' : 'non disponibile'}`,
+                ]
+              : []),
             ...installed.map(
               (item) =>
                 `/<code>${escapeHtml(item.command)}</code> · ready — ${escapeHtml(item.description)}`,

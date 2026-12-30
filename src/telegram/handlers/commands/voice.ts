@@ -1,3 +1,4 @@
+import { parseSpeechArgs, speechCommandResponse } from '../../speech.js';
 import type { CommandResponse } from '../../../domain/types.js';
 import type { CommandSpec } from '../types.js';
 import { Priority } from '../types.js';
@@ -24,16 +25,38 @@ export const voiceCommand: CommandSpec = {
         ? await services.storage.messages.findByMessageId(
             context.chatId,
             context.repliedToMessageId,
+            context.threadId ?? null,
           )
-        : await services.storage.messages.getLatest(context.chatId);
+        : await services.storage.messages.getLatest(context.chatId, context.threadId ?? null);
       text = source?.message.messageText?.trim();
     }
     if (!text) return { text: 'voice_none' };
+    if (services.tts.exceedsLimit?.(text)) {
+      return { text: 'voice_too_long', vars: { limit: services.config.voice.tts.maxChars } };
+    }
 
     const language = await services.getLanguage(context.chatId);
     const ogg = await services.tts.synth(text, language);
     if (!ogg) return { text: 'voice_failed' };
     const resp: CommandResponse = { audioBuffer: ogg };
     return resp;
+  },
+};
+
+export const transcribeCommand: CommandSpec = {
+  command: 'trascrivi',
+  aliases: ['stt', 'transcribe'],
+  permissions: ['allowed_user', 'not_banned'],
+  needsTermsAccepted: true,
+  priority: Priority.DEFAULT,
+  quotaConversation: true,
+  async handle(input) {
+    const request = parseSpeechArgs(input.args);
+    if (!request) return { text: 'stt_usage' };
+    return speechCommandResponse(
+      input,
+      request,
+      await input.services.getLanguage(input.context.chatId),
+    );
   },
 };

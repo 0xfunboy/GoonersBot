@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { mailCommand } from '../src/telegram/handlers/commands/mail.js';
 import type { EmailConfig } from '../src/config/index.js';
 import type { EmailDirection, EmailMessageDoc } from '../src/domain/entities.js';
 import {
@@ -12,7 +13,7 @@ import {
   type ImapClientLike,
   type SmtpTransportLike,
 } from '../src/services/email.js';
-import type { EmailMessageRecord } from '../src/storage/repositories/emails.js';
+import type { EmailDraft, EmailMessageRecord } from '../src/storage/repositories/emails.js';
 
 function emailConfig(overrides: Partial<EmailConfig> = {}): EmailConfig {
   return {
@@ -36,13 +37,53 @@ function emailConfig(overrides: Partial<EmailConfig> = {}): EmailConfig {
       pass: 'smtp-secret',
     },
     pollIntervalSeconds: 120,
+    ownerTelegramId: 999000111,
     auditHandle: '@owner',
     auditChatId: 999000111,
     ...overrides,
   };
 }
 
+const owner = { telegramId: 999000111, userHandle: '@owner' };
+const dm = {
+  chatId: owner.telegramId,
+  isGroup: false,
+  isGroupAdmin: false,
+  isBotMentioned: false,
+  isReplyToBot: false,
+};
 class MemoryEmailStore implements EmailStore {
+  drafts = new Map<string, EmailDraft>();
+  readonly bindOwner = vi.fn();
+  async saveDraft(draft: EmailDraft) {
+    this.drafts.set(draft.token, draft);
+  }
+  async takeDraft(token: string, id: number, address: string, cancel: boolean) {
+    const row = this.drafts.get(token);
+    if (
+      !row ||
+      row.state !== 'draft' ||
+      row.expiresAt <= new Date() ||
+      row.ownerTelegramId !== id ||
+      row.address !== address
+    )
+      return null;
+    row.state = cancel ? 'cancelled' : 'unknown';
+    return row;
+  }
+  async completeDraft(token: string) {
+    this.drafts.get(token)!.state = 'sent';
+  }
+  private claimed = new Set<string>();
+  async claimAudit(_direction: EmailDirection, messageId: string) {
+    if (this.claimed.has(messageId)) return false;
+    this.claimed.add(messageId);
+    return true;
+  }
+  async releaseAudit(_direction: EmailDirection, messageId: string) {
+    this.claimed.delete(messageId);
+  }
+
   readonly rows: EmailMessageRecord[] = [];
   private seq = 1;
 
@@ -148,10 +189,12 @@ describe('EmailService', () => {
     expect(sendMessage).toHaveBeenCalledWith(
       999000111,
       expect.stringContaining('📥 EMAIL RICEVUTA (Gooneuro)'),
+      { protect_content: true, link_preview_options: { is_disabled: true } },
     );
     expect(sendMessage).toHaveBeenCalledWith(
       999000111,
       expect.stringContaining('alice@example.org'),
+      { protect_content: true, link_preview_options: { is_disabled: true } },
     );
     expect(store.rows[0]?.auditNotifiedAt).toBeInstanceOf(Date);
 
@@ -168,7 +211,7 @@ describe('EmailService', () => {
 
     const sendMessage = vi
       .fn()
-      .mockRejectedValueOnce(new Error('temporary telegram outage'))
+      .mockRejectedValueOnce({ error_code: 429 })
       .mockResolvedValue({ message_id: 42 });
 
     const service = new EmailService(emailConfig({ canReceive: false }), store, undefined, {
@@ -176,12 +219,17 @@ describe('EmailService', () => {
     });
     service.attachTelegramApi({ sendMessage: sendMessage as never });
 
-    const result = await service.sendEmail({
+    const draft = await service.prepareDraft(owner, dm, {
       to: 'bob@example.org',
       subject: 'Saluti da Gooneuro',
       text: 'Test invio email reale.',
     });
 
+    expect(sendMail).not.toHaveBeenCalled();
+    const result = await service.confirmDraft(owner, dm, draft.token);
+    if (typeof result === 'string') throw new Error(result);
+    expect(await service.confirmDraft(owner, dm, draft.token)).toBe('expired');
+    expect(sendMail).toHaveBeenCalledTimes(1);
     expect(sendMail).toHaveBeenCalledWith(
       expect.objectContaining({
         from: '"Gooneuro" <gooneuro@example.test>',
@@ -198,10 +246,11 @@ describe('EmailService', () => {
     expect(sendMessage).toHaveBeenLastCalledWith(
       999000111,
       expect.stringContaining('📤 EMAIL INVIATA (Gooneuro)'),
+      { protect_content: true, link_preview_options: { is_disabled: true } },
     );
   });
 
-  it('registers email in capability catalog and enforces bot-admin gating for outbound email sends', async () => {
+  it('registers email in capability catalog and denies every mailbox action to group admins and untrusted plans', async () => {
     expect(BUILTIN_CAPABILITY_IDS).toContain('email');
     expect(CORTEX_CAPABILITY_IDS).toContain('email');
 
@@ -255,7 +304,7 @@ describe('EmailService', () => {
     const defs = (
       runtime as unknown as { definitions(i: AgentRuntimeInput): Array<{ name: string }> }
     ).definitions(baseInput);
-    expect(defs.map((d) => d.name)).toContain('email');
+    expect(defs.map((d) => d.name)).not.toContain('email');
 
     const regNonAdmin = (
       runtime as unknown as {
@@ -296,8 +345,90 @@ describe('EmailService', () => {
         args: { intent: 'send', to: 'bob@example.org', subject: 'Hi', body: 'Test admin' },
       },
     });
-    expect(allowed.verified).not.toBe(false);
-    expect(sendMail).toHaveBeenCalledTimes(1);
-    expect(sendMessage).toHaveBeenCalledWith(999000111, expect.stringContaining('Test admin'));
+    expect(allowed.verified).toBe(false);
+    const read = vi.spyOn(store, 'getById');
+    for (const intent of ['read', 'list', 'search']) {
+      const result = await regAdmin.email!({ action: { args: { intent, id: 'private' } } });
+      expect(result.verified).toBe(false);
+    }
+    expect(read).not.toHaveBeenCalled();
+    expect(sendMail).not.toHaveBeenCalled();
+    expect(sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('renders a private literal draft and requires an explicit confirmation outside the agent', async () => {
+    const store = new MemoryEmailStore();
+    const sendMail = vi.fn(async () => ({ messageId: 'smtp' }));
+    const email = new EmailService(emailConfig(), store, undefined, {
+      smtpTransport: { sendMail },
+    });
+    email.attachTelegramApi({ sendMessage: vi.fn() });
+    const call = (args: string[]) =>
+      mailCommand.handle({
+        person: owner,
+        context: dm,
+        services: { email },
+        args,
+        message: { messageText: '/posta ' + args.join(' ') },
+      } as never);
+    const draft = await call(['bozza', 'dev@example.org | Oggetto breve | prima\nseconda | fine']);
+    expect(draft?.rawText).toContain('prima\nseconda | fine');
+    const token = [...store.drafts.keys()][0]!;
+    expect(draft?.rawText).toContain('/posta conferma ' + token);
+    expect(sendMail).not.toHaveBeenCalled();
+    await call(['conferma', token]);
+    expect(sendMail).toHaveBeenCalledOnce();
+    expect((await call(['elenco']))?.rawText).toContain('Oggetto breve');
+  });
+
+  it('blocks polling, reads and a pending send after revocation', async () => {
+    const store = new MemoryEmailStore();
+    let allowed = true;
+    const createImapClient = vi.fn();
+    const sendMail = vi.fn();
+    const service = new EmailService(emailConfig(), store, undefined, {
+      authorized: async () => allowed,
+      createImapClient,
+      smtpTransport: { sendMail },
+    });
+    service.attachTelegramApi({ sendMessage: vi.fn() });
+    const draft = await service.prepareDraft(owner, dm, {
+      to: 'dev@example.org',
+      subject: 'Subject',
+      text: 'Test',
+    });
+    allowed = false;
+    await expect(service.pollInbox()).resolves.toEqual({ fetched: 0, audited: 0 });
+    await expect(service.listRecent(owner, dm)).rejects.toThrow();
+    await expect(service.confirmDraft(owner, dm, draft.token)).rejects.toThrow();
+    expect(createImapClient).not.toHaveBeenCalled();
+    expect(sendMail).not.toHaveBeenCalled();
+  });
+
+  it('keeps the send latch across a lost Mongo write, checks actor and supports revocation', async () => {
+    const store = new MemoryEmailStore();
+    const sendMail = vi.fn(async () => ({ messageId: 'smtp' }));
+    const svc = new EmailService(emailConfig(), store, undefined, { smtpTransport: { sendMail } });
+    svc.attachTelegramApi({ sendMessage: vi.fn() });
+    const body = { to: 'bob@example.org', subject: 'subject', text: 'private' };
+    const other = { ...owner, telegramId: 123 };
+    await expect(svc.listRecent(other, { ...dm, chatId: 123 })).rejects.toThrow();
+    await expect(svc.search(owner, { ...dm, isGroup: true }, 'x')).rejects.toThrow();
+    const draft = await svc.prepareDraft(owner, dm, body);
+    await expect(svc.confirmDraft(other, dm, draft.token)).rejects.toThrow();
+    vi.spyOn(store, 'recordIfNew').mockRejectedValueOnce(new Error('DB write lost'));
+    const outcomes = await Promise.all([
+      svc.confirmDraft(owner, dm, draft.token),
+      svc.confirmDraft(owner, dm, draft.token),
+    ]);
+    expect(outcomes.sort()).toEqual(['expired', 'unknown']);
+    expect(sendMail).toHaveBeenCalledOnce();
+    const cancelled = await svc.prepareDraft(owner, dm, body);
+    expect(await svc.confirmDraft(owner, dm, cancelled.token, true)).toBe('cancelled');
+    expect(await svc.confirmDraft(owner, dm, cancelled.token)).toBe('expired');
+    const expired = await svc.prepareDraft(owner, dm, body);
+    expired.expiresAt = new Date(0);
+    expect(await svc.confirmDraft(owner, dm, expired.token)).toBe('expired');
+    expect(sendMail).toHaveBeenCalledOnce();
   });
 });

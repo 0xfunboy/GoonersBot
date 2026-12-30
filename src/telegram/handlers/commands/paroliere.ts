@@ -1,3 +1,4 @@
+import { parseRoundOptions } from '../../../games/roundOptions.js';
 import type { CommandSpec } from '../types.js';
 import { Priority } from '../types.js';
 import type { ParoliereGameState } from '../../../games/paroliere/types.js';
@@ -16,7 +17,7 @@ export const paroliereCommand: CommandSpec = {
   command: 'paroliere',
   aliases: ['p'],
   permissions: ['allowed_user', 'not_banned'],
-  needsTermsAccepted: false,
+  needsTermsAccepted: true,
   priority: Priority.DEFAULT,
   quotaConversation: false,
   async handle({ services, person, context, args }) {
@@ -27,23 +28,54 @@ export const paroliereCommand: CommandSpec = {
     };
 
     const chatId = context.chatId;
-    const prev = await services.paroliere.getActiveGame(chatId);
+    const paroliere = services.paroliere.forTopic(
+      context.threadId ?? null,
+      context.messageId,
+      person.telegramId,
+    );
+    const prev = await paroliere.getActiveGame(chatId);
     const prevAllIds = allMessageIds(prev);
     const prevTransientIds = transientMessageIds(prev);
 
     const boardTracking = (roundNumber: number, replaceIds: number[]) => ({
       ...(replaceIds.length > 0 ? { replaceMessageIds: replaceIds } : {}),
-      onSentMessageIds: (ids: number[]) =>
-        services.paroliere.setBoardMessageIds(chatId, roundNumber, ids),
+      onSentMessageIds: (ids: number[]) => paroliere.setBoardMessageIds(chatId, roundNumber, ids),
     });
 
+    const first = (args[0] ?? '').toLowerCase();
+    if (first === 'entra' || first === 'esci' || first === 'squadra') {
+      if (args.length !== 1) return { rawText: 'Usa /p entra, /p esci o /p squadra.' };
+      const status = await paroliere.teamAction(chatId, first);
+      return {
+        rawText: status.text,
+        textFormat: 'plain',
+        ...(status.closed && prevAllIds.length ? { replaceMessageIds: prevAllIds } : {}),
+      };
+    }
+    if (
+      prev?.teamIds &&
+      !prev.teamIds.includes(person.telegramId) &&
+      ![
+        'regole',
+        'info',
+        'help',
+        'istruzioni',
+        'classifica',
+        'top',
+        'leaderboard',
+        'punti',
+        'score',
+      ].includes(first)
+    ) {
+      return { rawText: 'Partita cooperativa. Per giocare usa /p entra.', textFormat: 'plain' };
+    }
     if (args.length === 0) {
       if (prev) {
         return {
           rawText: [
             `🎮 <b>IL PAROLIERE — Partita in corso</b>`,
             '',
-            services.paroliere.renderBoard(prev),
+            paroliere.renderBoard(prev),
             '',
             `👉 <i>Scrivi una lettera (es. <code>L</code>), chiedi <code>/p indizio</code> o prova la parola con <code>/p parola</code>!</i>`,
           ].join('\n'),
@@ -52,7 +84,7 @@ export const paroliereCommand: CommandSpec = {
         };
       }
 
-      const started = await services.paroliere.startRound(chatId, player);
+      const started = await paroliere.startRound(chatId, player);
       return {
         rawText: started.text,
         textFormat: 'html',
@@ -60,11 +92,14 @@ export const paroliereCommand: CommandSpec = {
       };
     }
 
-    const first = (args[0] ?? '').toLowerCase();
-
     if (['nuova', 'nuovo', 'start', 'gioca', 'play'].includes(first)) {
-      const customTheme = args.slice(1).join(' ').trim() || undefined;
-      const started = await services.paroliere.startRound(chatId, player, customTheme);
+      const parsed = parseRoundOptions(args.slice(1));
+      if (!parsed)
+        return {
+          rawText: 'Usa /p nuova [--coop] [--auto|--facile|--standard|--difficile] [tema]',
+          textFormat: 'plain',
+        };
+      const started = await paroliere.startRound(chatId, player, parsed.theme, parsed.options);
       return {
         rawText: started.text,
         textFormat: 'html',
@@ -74,7 +109,7 @@ export const paroliereCommand: CommandSpec = {
 
     if (['indizio', 'hint', 'aiuto', 'clue'].includes(first)) {
       const willUnlockBoard = Boolean(prev && prev.cluesRevealed < prev.clues.length);
-      const hintMsg = await services.paroliere.unlockHint(chatId);
+      const hintMsg = await paroliere.unlockHint(chatId);
       const tracking = !prev
         ? {}
         : willUnlockBoard
@@ -82,18 +117,18 @@ export const paroliereCommand: CommandSpec = {
           : {
               ...(prevTransientIds.length > 0 ? { replaceMessageIds: prevTransientIds } : {}),
               onSentMessageIds: (ids: number[]) =>
-                services.paroliere.setTransientMessageIds(chatId, prev.roundNumber, ids),
+                paroliere.setTransientMessageIds(chatId, prev.roundNumber, ids),
             };
       return { rawText: hintMsg, textFormat: 'html', ...tracking };
     }
 
     if (['classifica', 'top', 'leaderboard', 'punti', 'score'].includes(first)) {
-      const leaderboard = await services.paroliere.getLeaderboardText(chatId);
+      const leaderboard = await paroliere.getLeaderboardText(chatId);
       return { rawText: leaderboard, textFormat: 'html' };
     }
 
     if (['stop', 'resa', 'annulla', 'arrenditi', 'quit'].includes(first)) {
-      const stopped = await services.paroliere.stopRound(chatId, player);
+      const stopped = await paroliere.stopRound(chatId, player);
       return {
         rawText: stopped,
         textFormat: 'html',
@@ -104,6 +139,9 @@ export const paroliereCommand: CommandSpec = {
     if (['regole', 'help', 'info', 'istruzioni'].includes(first)) {
       const rules = [
         `📖 <b>REGOLAMENTO DEL PAROLIERE</b>`,
+        '',
+        'Con <code>/p nuova --coop --auto</code> si gioca in squadra. Usa <code>/p entra</code>, <code>/p esci</code> o <code>/p squadra</code>. Chi esce conserva i punti.',
+        'Scegli <code>--facile</code> (10 errori), <code>--standard</code> (7), <code>--difficile</code> (5) oppure <code>--auto</code> in base alle ultime partite del topic.',
         '',
         `1. <b>Il banco (AI)</b> sceglie una parola italiana segreta e ne mostra la lunghezza con i trattini <code>_ _ _</code>.`,
         `2. <b>Indovina le lettere:</b> scrivi una lettera (es. <code>L</code> oppure <code>/p L</code>).`,
@@ -122,7 +160,7 @@ export const paroliereCommand: CommandSpec = {
 
     // Direct guess (letter or word)
     const guessInput = args.join(' ').trim();
-    const result = await services.paroliere.guess(chatId, player, guessInput);
+    const result = await paroliere.guess(chatId, player, guessInput);
     const tracking =
       result.status === 'game_won' || result.status === 'word_hit' || result.status === 'game_over'
         ? prevAllIds.length > 0
@@ -133,7 +171,7 @@ export const paroliereCommand: CommandSpec = {
             ? {
                 ...(prevTransientIds.length > 0 ? { replaceMessageIds: prevTransientIds } : {}),
                 onSentMessageIds: (ids: number[]) =>
-                  services.paroliere.setTransientMessageIds(chatId, prev.roundNumber, ids),
+                  paroliere.setTransientMessageIds(chatId, prev.roundNumber, ids),
               }
             : {}
           : result.game

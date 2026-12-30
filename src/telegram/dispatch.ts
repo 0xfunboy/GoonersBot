@@ -1,18 +1,36 @@
+import { inRollout } from '../config/rollout.js';
+import { actorKey } from '../utils/handles.js';
+import { publishOnce } from '../services/autonomousPoster.js';
+import { renderTelegramText } from './format.js';
 import type { Context as GrammyContext } from 'grammy';
 import type { Permission, Services } from '../services/index.js';
 import type { CommandSpec, CallbackSpec, HandlerInput } from './handlers/types.js';
-import { buildChatContext, buildIncomingMessage, buildPerson } from './context.js';
+import {
+  buildChatContext,
+  buildIncomingMessageMetadata,
+  buildPerson,
+  scopedReply,
+} from './context.js';
+import { loadTurnMedia } from './speech.js';
 import { localizeResponse, sendResponse, scheduleDelete } from './render.js';
 import { termsKeyboard, termsHeader } from './handlers/shared.js';
 import { parseArgs } from '../utils/args.js';
 import { parseCallbackData } from './keyboards.js';
 import { childLogger } from '../utils/logger.js';
-import { currentLlmUsage, runWithGroupPlan } from '../providers/llm/requestContext.js';
+import {
+  currentLlmUsage,
+  runWithGroupPlan,
+  currentModelAttempts,
+} from '../providers/llm/requestContext.js';
+
+import { mediaCostFlags } from './turnBudget.js';
+import { prepareSpeechCommand } from './speechJobs.js';
 
 const log = childLogger('dispatch');
 
 // Commands always allowed without approval (the rest require admin / approved user / approved chat).
 // `terms` is an alias of `tos`, so the spec.command checked here is 'tos'.
+const HISTORY_FREE_COMMANDS = new Set(['sessione', 'help', 'tos', 'forget', 'clearfacts', 'usage']);
 const BASIC_COMMANDS = new Set(['start', 'tos', 'help']);
 
 export interface DispatchDeps {
@@ -38,7 +56,7 @@ async function prepare(
   const context = await buildChatContext(ctx, botUsername);
   if (!person || !context) return { skip: true };
   // Explicit interactions (commands/callbacks) are always "addressed".
-  const message = await buildIncomingMessage(ctx, { image: true, voice: true, documents: true });
+  const message = buildIncomingMessageMetadata(ctx);
 
   await services.initializeContext(person, context);
 
@@ -57,8 +75,10 @@ async function prepare(
   if (!ok) return { denied: 'auth' };
 
   if (needsTermsAccepted) {
-    if (await services.terms.hasDeclined(person.userHandle)) return { skip: true };
-    if (!(await services.terms.hasAccepted(person.userHandle))) return { terms: true };
+    if (await services.terms.hasDeclined(person.userHandle, person.telegramId))
+      return { skip: true };
+    if (!(await services.terms.hasAccepted(person.userHandle, person.telegramId)))
+      return { terms: true };
   }
 
   return { input };
@@ -75,35 +95,53 @@ export async function runCommand(
     log.debug({ key: rlKey, command: spec.command }, 'command rate-limited');
     return;
   }
-  const args = parseArgs(ctx.message?.text ?? '');
+  const args = parseArgs(ctx.message?.text ?? ctx.message?.caption ?? '');
   const prepared = await prepare(ctx, deps, spec.permissions, spec.needsTermsAccepted, args);
   // Approval gate: non-basic commands require an admin / approved user / approved chat. Everyone
   // else (incl. private DMs) is limited to the basic commands and gets the "request approval" notice.
   if ('input' in prepared && !BASIC_COMMANDS.has(spec.command)) {
     if (!(await requireApproval(ctx, deps, prepared.input))) return;
   }
+  if (
+    'input' in prepared &&
+    prepared.input.context.withoutHistory &&
+    !HISTORY_FREE_COMMANDS.has(spec.command)
+  ) {
+    await sendResponse(
+      ctx,
+      await localizeResponse(deps.services, prepared.input.context.chatId, {
+        text: 'session_blocked',
+      }),
+    );
+    return;
+  }
+  if (
+    'input' in prepared &&
+    spec.command === 'trascrivi' &&
+    !inRollout(deps.services.config.env, prepared.input.context.chatId, 'speech')
+  ) {
+    await ctx.reply('Trascrizione temporaneamente non disponibile in questa chat.');
+    return;
+  }
   let accounting: CommandAccounting | undefined;
-  if ('input' in prepared && spec.quotaConversation) {
+  const newsHistory =
+    spec.command === 'news' &&
+    ['novita', 'novità'].includes(args[0]?.toLowerCase() ?? '') &&
+    args.length === 1;
+  if ('input' in prepared && spec.quotaConversation && !newsHistory) {
     const { person, context, message } = prepared.input;
     if (
       !(await deps.services.usage.isUnderLimit(
-        person.userHandle,
+        actorKey(person.telegramId),
         message.messageText,
-        Boolean(
-          message.imageBuffer ||
-          message.repliedImageBuffer ||
-          message.videoBuffer ||
-          message.repliedVideoBuffer ||
-          message.attachments?.some((attachment) => /^image\//i.test(attachment.mime)),
-        ),
-        Boolean(message.audioBuffer || message.repliedAudioBuffer),
+        ...mediaCostFlags(message),
       ))
     ) {
       const localized = await localizeResponse(deps.services, context.chatId, {
         text: 'usage_limit_exceeded',
         vars: {
           user_handle: person.userHandle,
-          usage_limit: await deps.services.usage.getLimit(person.userHandle),
+          usage_limit: await deps.services.usage.getLimit(actorKey(person.telegramId)),
         },
       });
       await sendResponse(ctx, localized);
@@ -138,7 +176,42 @@ export async function runCommand(
       tokenReservation: decision.tokenReservation ?? 0,
     };
   }
-  await finish(ctx, deps, prepared, (input) => spec.handle(input), accounting);
+  await finish(
+    ctx,
+    deps,
+    prepared,
+    async (input) => {
+      if (accounting && ['trascrivi', 'vision', 'gif'].includes(spec.command)) {
+        if (spec.command === 'trascrivi') {
+          const deferred = await prepareSpeechCommand(ctx, input);
+          if (deferred) return deferred;
+        } else {
+          const denied = await loadTurnMedia(ctx, input, {
+            image: true,
+            voice: false,
+            documents: spec.command === 'vision',
+            skipReplyMedia: Boolean(input.message.currentMediaKind),
+          });
+          if (denied) return denied;
+        }
+      }
+      if (spec.command === 'posta') {
+        const result = await spec.handle(input);
+        if (result?.rawText)
+          await ctx
+            .reply(result.rawText, {
+              protect_content: true,
+              link_preview_options: { is_disabled: true },
+            })
+            .catch(() =>
+              log.warn({ chatId: input.context.chatId }, 'private mail receipt unconfirmed'),
+            );
+        return null;
+      }
+      return spec.handle(input);
+    },
+    accounting,
+  );
 }
 
 export async function runCallback(
@@ -154,6 +227,12 @@ export async function runCallback(
   if ('input' in prepared && !spec.approvalExempt) {
     if (!(await requireApproval(ctx, deps, prepared.input))) return;
   }
+  if (
+    'input' in prepared &&
+    prepared.input.context.withoutHistory &&
+    spec.action !== 'terms_response'
+  )
+    return;
   await finish(ctx, deps, prepared, (input) => spec.handle(input));
 }
 
@@ -186,20 +265,27 @@ async function finish(
     return;
   }
 
+  let sending = false;
+  let modelAttempts: ReturnType<typeof currentModelAttempts> = [];
   let meteredUsage: ReturnType<typeof currentLlmUsage>;
   let providerUsage: import('../domain/types.js').CommandResponse['usage'];
   let plan: Awaited<ReturnType<Services['planForTurn']>> | undefined;
   try {
     plan = await services.planForTurn(prepared.input.person, prepared.input.context);
-    const response = await runWithGroupPlan(plan.id, async () => {
-      try {
-        const value = await run(prepared.input);
-        providerUsage = value?.usage;
-        return value;
-      } finally {
-        meteredUsage = currentLlmUsage();
-      }
-    });
+    const response = await runWithGroupPlan(
+      plan.id,
+      async () => {
+        try {
+          const value = await run(prepared.input);
+          providerUsage = value?.usage;
+          return value;
+        } finally {
+          meteredUsage = currentLlmUsage();
+          modelAttempts = currentModelAttempts();
+        }
+      },
+      { chatId },
+    );
     if (!response) return;
     // Terms prompts disappear; durable action prompts may instead remain as an audit trail with
     // their now-consumed buttons removed.
@@ -239,13 +325,24 @@ async function finish(
         return;
       }
       const localized = await localizeResponse(services, prepared.input.context.chatId, response);
-      const sent = await sendResponse(ctx, localized);
+      sending = true;
+      const sent =
+        response.newsDelivery && response.rawText
+          ? await publishOnce(response.newsDelivery, () => {
+              const rendered = renderTelegramText(response.rawText!, 'markdown');
+              return ctx.reply(rendered.text, { parse_mode: rendered.parseMode });
+            })
+          : await sendResponse(ctx, localized);
       if (response.ephemeralMs) scheduleDelete(ctx, sent, response.ephemeralMs);
     } finally {
       response.afterSend?.();
     }
   } catch (err) {
-    log.error({ err }, 'handler failed');
+    if (sending) {
+      log.warn({ chatId }, 'command delivery or receipt unconfirmed');
+      return;
+    }
+    log.error({ error: err instanceof Error ? err.name : 'unknown' }, 'handler failed');
     const localized = await localizeResponse(services, chatId, { text: 'generation_failed' });
     await sendResponse(ctx, localized).catch(() => undefined);
   } finally {
@@ -257,6 +354,7 @@ async function finish(
         plan,
         meteredUsage,
         providerUsage,
+        modelAttempts,
       );
     }
   }
@@ -279,7 +377,9 @@ async function requireApproval(
 function callbackBelongsToActor(ctx: GrammyContext): boolean {
   const message = ctx.callbackQuery?.message;
   if (!message || !('reply_to_message' in message)) return true;
-  const ownerId = message.reply_to_message?.from?.id;
+  const reply = scopedReply(message);
+  if (message.reply_to_message && !reply) return false;
+  const ownerId = reply?.from?.id;
   return ownerId === undefined || ownerId === ctx.from?.id;
 }
 
@@ -290,6 +390,7 @@ async function settleCommandAccounting(
   plan: Awaited<ReturnType<Services['planForTurn']>> | undefined,
   usage: ReturnType<typeof currentLlmUsage>,
   providerUsage: import('../domain/types.js').CommandResponse['usage'],
+  modelAttempts: ReturnType<typeof currentModelAttempts>,
 ): Promise<void> {
   const inputTokens = usage?.inputTokens ?? 0;
   const outputTokens = usage?.outputTokens ?? 0;
@@ -304,7 +405,11 @@ async function settleCommandAccounting(
       .catch((err) => log.error({ err }, 'command group token accounting failed'));
   }
   if (
-    (!usage?.calls && imageCalls === 0 && transcriptionCalls === 0 && visionCalls === 0) ||
+    (!modelAttempts.length &&
+      !usage?.calls &&
+      imageCalls === 0 &&
+      transcriptionCalls === 0 &&
+      visionCalls === 0) ||
     !plan
   ) {
     return;
@@ -312,7 +417,7 @@ async function settleCommandAccounting(
 
   await services.usage
     .record({
-      handle: input.person.userHandle,
+      handle: actorKey(input.person.telegramId),
       chatId: input.context.chatId,
       provider: services.llm.name,
       model: services.modelForPlan(plan, services.config.llm.model) ?? null,
@@ -321,8 +426,10 @@ async function settleCommandAccounting(
       estimatedTokens: usage?.estimated ? totalTokens : 0,
       imageCalls,
       transcriptionCalls,
+      ...(modelAttempts.length ? { modelAttempts } : {}),
+      audioSeconds: providerUsage?.audioSeconds ?? 0,
       visionCalls,
-      points: totalTokens + imageCalls * 100,
+      points: totalTokens + imageCalls * 100 + transcriptionCalls * 500,
       costEstimate: 0,
     })
     .catch((err) => log.error({ err }, 'command user usage accounting failed'));

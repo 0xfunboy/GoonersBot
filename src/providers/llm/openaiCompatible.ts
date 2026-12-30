@@ -1,5 +1,12 @@
+import type { EmbeddingBatch } from '../../rag/types.js';
 import { childLogger } from '../../utils/logger.js';
-import { currentGroupPlan, recordCurrentLlmUsage } from './requestContext.js';
+import {
+  currentGroupPlan,
+  recordCurrentLlmUsage,
+  startModelAttempt,
+  noteInvalidFormat,
+  type LlmStage,
+} from './requestContext.js';
 import { createAbortScope, throwIfAborted } from '../../utils/abort.js';
 import {
   CapabilityUnavailableError,
@@ -171,6 +178,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
   visionCompletion?: (req: VisionRequest) => Promise<ChatResult>;
   transcribeAudio?: (req: TranscribeRequest) => Promise<string>;
   generateImage?: (req: ImageRequest) => Promise<ImageResult>;
+  embedBatch?: (texts: string[]) => Promise<EmbeddingBatch>;
   embed?: (texts: string[]) => Promise<number[][]>;
 
   constructor(opts: OpenAICompatibleOptions) {
@@ -187,7 +195,10 @@ export class OpenAICompatibleProvider implements LLMProvider {
     if (this.capabilities.vision) this.visionCompletion = (req) => this.doVision(req);
     if (this.capabilities.transcription) this.transcribeAudio = (req) => this.doTranscribe(req);
     if (this.capabilities.imageGeneration) this.generateImage = (req) => this.doGenerateImage(req);
-    if (this.capabilities.embeddings) this.embed = (texts) => this.doEmbed(texts);
+    if (this.capabilities.embeddings) {
+      this.embedBatch = (texts) => this.doEmbed(texts);
+      this.embed = async (texts) => (await this.doEmbed(texts)).vectors;
+    }
   }
 
   protected headers(extra: Record<string, string> = {}): Record<string, string> {
@@ -230,15 +241,34 @@ export class OpenAICompatibleProvider implements LLMProvider {
    * returns leaves `json()`, `text()` and SSE readers able to hang forever.
    */
   private async withTimedResponse<T>(
+    stage: LlmStage,
+    model: string,
     url: string,
     init: RequestInit,
     consume: (response: Response, signal: AbortSignal) => Promise<T>,
     signal?: AbortSignal,
   ): Promise<T> {
-    const scope = createAbortScope(this.opts.requestTimeoutMs, signal, 'LLM request');
+    const attempt = startModelAttempt(stage, this.name, model, this.opts.requestTimeoutMs, signal);
+    const scope = createAbortScope(attempt.timeoutMs, signal, 'LLM request');
+    let status = 0;
     try {
       const response = await fetch(url, { ...init, signal: scope.signal });
-      return await consume(response, scope.signal);
+      status = response.status;
+      const result = await consume(response, scope.signal);
+      const completion = result as Partial<ChatResult & EmbeddingBatch> | undefined;
+      attempt.finish('ok', completion?.model ?? completion?.space?.model, completion?.usage);
+      return result;
+    } catch (error) {
+      attempt.finish(
+        signal?.aborted
+          ? 'cancelled'
+          : scope.signal.aborted
+            ? 'timeout'
+            : status === 429
+              ? 'quota'
+              : 'failed',
+      );
+      throw error;
     } finally {
       scope.dispose();
     }
@@ -268,6 +298,8 @@ export class OpenAICompatibleProvider implements LLMProvider {
 
     const ep = this.chatEndpoint(model);
     return this.withTimedResponse(
+      req.stage ?? 'chat',
+      model,
       ep.url,
       {
         method: 'POST',
@@ -316,7 +348,15 @@ export class OpenAICompatibleProvider implements LLMProvider {
     applySampling(body, req);
 
     const ep = this.chatEndpoint(model);
-    const scope = createAbortScope(this.opts.requestTimeoutMs, req.signal, 'LLM request');
+    const attempt = startModelAttempt(
+      'stream',
+      this.name,
+      model,
+      this.opts.requestTimeoutMs,
+      req.signal,
+    );
+    const scope = createAbortScope(attempt.timeoutMs, req.signal, 'LLM request');
+    let observed = false;
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     let streamFinished = false;
     try {
@@ -378,8 +418,14 @@ export class OpenAICompatibleProvider implements LLMProvider {
         },
       };
       this.recordUsage(result.usage);
+      observed = true;
+      attempt.finish('ok', result.model, result.usage);
       return result;
     } finally {
+      if (!observed)
+        attempt.finish(
+          req.signal?.aborted ? 'cancelled' : scope.signal.aborted ? 'timeout' : 'failed',
+        );
       if (reader && !streamFinished) {
         await reader.cancel(scope.signal.reason).catch(() => undefined);
       }
@@ -430,6 +476,8 @@ export class OpenAICompatibleProvider implements LLMProvider {
     }
 
     return this.withTimedResponse(
+      'vision',
+      model,
       visionUrl,
       {
         method: 'POST',
@@ -474,6 +522,8 @@ export class OpenAICompatibleProvider implements LLMProvider {
     form.append('model', model);
 
     return this.withTimedResponse(
+      'transcription',
+      model,
       this.url('/audio/transcriptions'),
       {
         method: 'POST',
@@ -502,6 +552,8 @@ export class OpenAICompatibleProvider implements LLMProvider {
       n: 1,
     };
     return this.withTimedResponse(
+      'image',
+      model,
       this.url('/images/generations'),
       {
         method: 'POST',
@@ -531,8 +583,10 @@ export class OpenAICompatibleProvider implements LLMProvider {
     model: string,
     texts: string[],
     dimensions?: number,
-  ): Promise<number[][]> {
+  ): Promise<EmbeddingBatch> {
     return this.withTimedResponse(
+      'embedding',
+      model,
       `${baseUrl}/embeddings`,
       {
         method: 'POST',
@@ -549,19 +603,39 @@ export class OpenAICompatibleProvider implements LLMProvider {
           throw new Error(`embeddings failed (${res.status}): ${text.slice(0, 500)}`);
         }
         const json = await readResponseJson<EmbeddingsResponse>(res, signal);
-        const vectors = texts.map((_, i) => json.data?.[i]?.embedding ?? []);
-        if (vectors.some((v) => v.length === 0)) {
-          throw new Error(`embeddings returned empty vector for model ${model}`);
+        const values = json.data ?? [];
+        const indexed = values.some((row) => row.index !== undefined);
+        if (values.length !== texts.length) throw new Error('Invalid embedding batch size');
+        const vectors: number[][] = [];
+        for (const [position, row] of values.entries()) {
+          const i = indexed ? row.index : position;
+          if (
+            i === undefined ||
+            !Number.isInteger(i) ||
+            i < 0 ||
+            i >= texts.length ||
+            vectors[i] !== undefined ||
+            !Array.isArray(row.embedding) ||
+            !row.embedding.length ||
+            !row.embedding.every(Number.isFinite)
+          )
+            throw new Error('Invalid embedding row');
+          vectors[i] = row.embedding;
         }
-        return vectors;
+        const dim = dimensions ?? vectors[0]?.length;
+        if (!dim || vectors.some((v) => v.length !== dim))
+          throw new Error('Embedding dimension mismatch');
+        const actual = typeof json.model === 'string' ? json.model.trim() : '';
+        const version = typeof json.model_version === 'string' ? json.model_version.trim() : '';
+        return { vectors, space: { model: actual || model, dim, version: version || '1' } };
       },
     );
   }
 
-  private async doEmbed(texts: string[]): Promise<number[][]> {
+  private async doEmbed(texts: string[]): Promise<EmbeddingBatch> {
     const primary = this.opts.embeddingModel;
     if (!primary) throw new CapabilityUnavailableError('embeddings');
-    if (texts.length === 0) return [];
+    if (texts.length === 0) return { vectors: [] };
     const baseUrl = (this.opts.embeddingBaseUrl ?? this.opts.baseUrl).replace(/\/+$/, '');
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     const apiKey = this.opts.embeddingBaseUrl
@@ -624,6 +698,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
     ): Promise<ChatResult> => {
       const request: ChatRequest = {
         system: sys,
+        stage: messages.length > 1 ? 'repair' : (req.stage ?? 'structured'),
         messages,
         temperature,
         responseFormat: { type: 'json_object' },
@@ -643,6 +718,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
     const first = await complete([{ role: 'user', content: req.prompt }], req.temperature ?? 0.1);
     const firstValidation = validateJsonCandidates(first.text, req);
     if (firstValidation.data !== null) return firstValidation.data;
+    noteInvalidFormat(first.model);
 
     // One repair attempt: show the model its broken output, exact contract and bounded validation
     // failures. No parser-side value repair occurs: the model must produce a fresh valid object.
@@ -673,6 +749,7 @@ export class OpenAICompatibleProvider implements LLMProvider {
       },
       'jsonCompletion failed validation after repair',
     );
+    noteInvalidFormat(repair.model);
     return null;
   }
 
@@ -822,5 +899,7 @@ interface ImageGenResponse {
   data?: Array<{ url?: string; b64_json?: string }>;
 }
 interface EmbeddingsResponse {
-  data?: Array<{ embedding?: number[] }>;
+  model?: string;
+  model_version?: string;
+  data?: Array<{ index?: number; embedding?: number[] }>;
 }

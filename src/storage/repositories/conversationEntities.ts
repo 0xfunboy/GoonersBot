@@ -17,17 +17,30 @@ export class ConversationEntitiesRepo {
     await col.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
   }
 
-  async listForThreads(chatId: number, threadIds: string[]): Promise<ConversationEntityDoc[]> {
+  async listForThreads(
+    chatId: number,
+    threadIds: string[],
+    telegramTopicId: number | null = null,
+  ): Promise<ConversationEntityDoc[]> {
     if (threadIds.length === 0) return [];
     return this.col
-      .find({ chatId, threadIds: { $in: threadIds }, expiresAt: { $gt: new Date() } })
+      .find({
+        chatId,
+        telegramTopicId,
+        threadIds: { $in: threadIds },
+        expiresAt: { $gt: new Date() },
+      })
       .toArray();
   }
 
-  async findByAlias(chatId: number, aliases: string[]): Promise<ConversationEntityDoc[]> {
+  async findByAlias(
+    chatId: number,
+    aliases: string[],
+    telegramTopicId: number | null = null,
+  ): Promise<ConversationEntityDoc[]> {
     if (aliases.length === 0) return [];
     return this.col
-      .find({ chatId, aliases: { $in: aliases }, expiresAt: { $gt: new Date() } })
+      .find({ chatId, telegramTopicId, aliases: { $in: aliases }, expiresAt: { $gt: new Date() } })
       .toArray();
   }
 

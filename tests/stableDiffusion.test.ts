@@ -14,7 +14,7 @@ describe('StableDiffusionGenerator', () => {
   });
 
   it('uses a dedicated manga workflow for forced drawing requests', async () => {
-    const fetchMock = vi.fn(async (url: string) => {
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
       if (url.endsWith('/sd-models')) {
         return new Response(
           JSON.stringify([{ title: 'ponyDiffusionV6XL_v6StartWithThisOne.safetensors' }]),
@@ -30,6 +30,7 @@ describe('StableDiffusionGenerator', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
     const generator = new StableDiffusionGenerator({
+      models: {},
       enabled: true,
       apiUrl: 'http://sd.test:7860',
       animeModel: 'ponyDiffusionV6XL_v6StartWithThisOne.safetensors',
@@ -70,7 +71,7 @@ describe('StableDiffusionGenerator', () => {
   });
 
   it('selects and verifies the shared model before decoding each txt2img output', async () => {
-    const fetchMock = vi.fn(async (url: string) => {
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
       if (url.endsWith('/sd-models')) {
         return new Response(
           JSON.stringify([
@@ -89,6 +90,7 @@ describe('StableDiffusionGenerator', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
     const generator = new StableDiffusionGenerator({
+      models: {},
       enabled: true,
       apiUrl: 'http://sd.test:7860',
       animeModel: 'ponyDiffusionV6XL_v6StartWithThisOne.safetensors',
@@ -129,7 +131,7 @@ describe('StableDiffusionGenerator', () => {
   });
 
   it('routes explicit adult prompts to the Pony checkpoint', async () => {
-    const fetchMock = vi.fn(async (url: string) => {
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
       if (url.endsWith('/sd-models')) {
         return new Response(
           JSON.stringify([{ title: 'ponyDiffusionV6XL_v6StartWithThisOne.safetensors' }]),
@@ -143,6 +145,7 @@ describe('StableDiffusionGenerator', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
     const generator = new StableDiffusionGenerator({
+      models: {},
       enabled: true,
       apiUrl: 'http://sd.test:7860',
       animeModel: 'anime.safetensors',
@@ -172,7 +175,7 @@ describe('StableDiffusionGenerator', () => {
   });
 
   it('combines manga medium with explicit rating, Pony prompts and portrait dimensions', async () => {
-    const fetchMock = vi.fn(async (url: string) => {
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
       if (url.endsWith('/sd-models')) {
         return new Response(JSON.stringify([{ title: 'explicit-pony.safetensors' }]), {
           status: 200,
@@ -185,6 +188,7 @@ describe('StableDiffusionGenerator', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
     const generator = new StableDiffusionGenerator({
+      models: {},
       enabled: true,
       apiUrl: 'http://sd.test:7860',
       animeModel: 'anime.safetensors',

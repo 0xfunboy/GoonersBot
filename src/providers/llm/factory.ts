@@ -195,9 +195,9 @@ export function createLLMProvider(cfg: LLMConfig, embeddings?: EmbeddingsConfig)
       { provider: endpoint.name, model: endpoint.model, baseUrl: endpoint.baseUrl },
       'free-tier LLM fallback enabled',
     );
-    provider = new FallbackLLMProvider(provider, fallbackProvider);
+    provider = new FallbackLLMProvider(provider, fallbackProvider, { allowFree: true });
   }
-  provider = new InteractiveLLMProvider(provider);
+  provider = new InteractiveLLMProvider(provider, cfg.freeModel);
 
   log.info(
     { provider: provider.name, baseUrl: cfg.baseUrl, capabilities: provider.capabilities },

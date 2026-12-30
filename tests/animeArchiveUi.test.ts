@@ -24,10 +24,11 @@ describe('anime archive confirmation UI', () => {
 
     expect(keyboard.inline_keyboard).toHaveLength(1);
     expect(keyboard.inline_keyboard[0]?.map((button) => button.text)).toEqual(['SI', 'NO']);
-    expect(keyboard.inline_keyboard[0]?.map((button) => button.callback_data)).toEqual([
-      'anime_archive|yes|n_8Qh2k',
-      'anime_archive|no|n_8Qh2k',
-    ]);
+    expect(
+      keyboard.inline_keyboard[0]?.map((button) =>
+        'callback_data' in button ? button.callback_data : undefined,
+      ),
+    ).toEqual(['anime_archive|yes|n_8Qh2k', 'anime_archive|no|n_8Qh2k']);
     expect(parseCallbackData('anime_archive|yes|n_8Qh2k')).toEqual({
       action: 'anime_archive',
       args: ['yes', 'n_8Qh2k'],
@@ -343,6 +344,7 @@ describe('anime archive mixed URL routing', () => {
         generateReply: vi.fn().mockResolvedValue({
           suppressed: false,
           text: 'Frieren ha un nuovo episodio.',
+          providerBundle: { sources: [] },
           model: 'fixture',
           usage: { inputTokens: 1, outputTokens: 1, estimated: false },
           styleVariant: 'default',

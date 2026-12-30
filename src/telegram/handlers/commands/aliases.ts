@@ -29,6 +29,9 @@ const languageAliases: Readonly<Record<string, readonly string[]>> = {
   autopost: ['autopubblica'],
   imageautopost: ['autoimmagini', 'imgautopost'],
   linkmedia: ['medialink'],
+  pannello: ['panel'],
+  agenda: ['calendario', 'calendar'],
+  posta: ['mail'],
   news: ['notizie'],
   genera: ['generate', 'foto', 'pic', 'picture'],
   disegna: ['sketch', 'manga', 'illustra'],
@@ -70,6 +73,9 @@ const languageAliases: Readonly<Record<string, readonly string[]>> = {
 
 /** English form to expose in Telegram's base command menu. */
 const englishMenuNames: Readonly<Record<string, string>> = {
+  trascrivi: 'transcribe',
+  lavori: 'tasks',
+  progetto: 'project',
   genera: 'image',
   disegna: 'draw',
   genvid: 'video',

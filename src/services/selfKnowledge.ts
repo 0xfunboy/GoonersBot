@@ -89,7 +89,7 @@ export class SelfKnowledgeService {
               .join(', ')}.`,
           ]
         : []),
-      `- Configured model roles right now: reply=${this.config.brain.replyModel ?? this.config.llm.model ?? 'none'}; Cortex=${this.config.brain.cortex.model ?? this.config.llm.model ?? 'none'}; scene=${this.config.brain.sceneModel ?? this.config.llm.model ?? 'none'}; evaluator=${this.config.brain.evaluatorModel ?? this.config.llm.model ?? 'none'}; planner=${this.config.brain.plannerModel ?? this.config.llm.model ?? 'none'}; NSFW=${this.config.llm.nsfwModel ?? 'none'}. A group plan/router/provider may still report a different returned model for one concrete call.`,
+      `- Configured model roles right now: reply=${this.config.brain.replyModel ?? this.config.llm.model ?? 'none'}; Cortex=${this.config.brain.cortex.model ?? this.config.llm.model ?? 'none'}; scene=${this.config.brain.sceneModel ?? this.config.llm.model ?? 'none'}; evaluator=${this.config.brain.evaluatorModel ?? this.config.llm.model ?? 'none'}; planner=local, ranker=local; NSFW=${this.config.llm.nsfwModel ?? 'none'}. A group plan/router/provider may still report a different returned model for one concrete call.`,
       '- Live GemRouter model availability, per-function permissions, and remaining quotas come from the model_catalog tool (or /models); never invent current availability or quotas without live evidence in the turn.',
       '- Normal conversation input comes from the current Telegram update plus recent conversation state stored by Gooneuro. RECENT CHAT is chat history, not an operating-system log.',
       '- You do NOT have arbitrary journalctl/system-log access, Telegram-client notification history, read receipts, or arbitrary filesystem/source-code access in an ordinary chat reply. Never claim you inspected those unless an explicit supplied tool result says so.',
@@ -109,7 +109,7 @@ export class SelfKnowledgeService {
     }
     if (/(?:^|\s)\/(?:admin|unadmin|admins)\b/iu.test(input.message)) {
       lines.push(
-        '- Runtime /admin authority is persisted in Mongo by immutable Telegram user ID; username/display name are metadata only. ADMIN_HANDLES remains the non-revocable bootstrap/root layer.',
+        '- Runtime /admin authority is persisted in Mongo by immutable Telegram user ID; username/display name are metadata only. ADMIN_TELEGRAM_IDS remains the non-revocable bootstrap/root layer.',
       );
     }
 
@@ -120,15 +120,16 @@ export class SelfKnowledgeService {
     }
 
     if (this.config.env.BRAIN_DEBUG_ENABLED) {
-      const last = await this.storage.brainDebug.getLast(input.chatId).catch(() => null);
+      const last = await this.storage.brainDebug
+        .getLast(input.chatId, input.context.threadId ?? null)
+        .catch(() => null);
       if (last) {
         lines.push(
           '',
           'LAST STORED BRAIN TURN (structured audit, not hidden reasoning and not OS logs):',
-          `- inputMessageId=${last.inputMessageId ?? 'unknown'}; topic=${JSON.stringify(last.scene.currentTopic)}; action=${last.evaluation.action}; value=${last.evaluation.valueTarget}`,
-          `- providerSources=${last.providerSources.length ? last.providerSources.join(', ') : 'none'}`,
-          `- cortex=${last.cortex ? `${last.cortex.intents.join('+')} / ${last.cortex.toolCalls.map((call) => call.tool).join('+') || 'no tools'}` : 'not recorded'}`,
-          `- previous output=${JSON.stringify(last.finalText.slice(0, 500))}`,
+          `- inputMessageId=${last.inputMessageId ?? 'unknown'}, action=${last.evaluation.action}, value=${last.evaluation.valueTarget}`,
+          `- sources=${last.sources}, outputChars=${last.outputChars}`,
+          `- cortex=${last.cortex ? `${last.cortex.intents.join('+')} / ${last.cortex.tools.join('+') || 'no tools'}` : 'not recorded'}`,
         );
       }
     }

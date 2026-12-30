@@ -5,7 +5,8 @@ import { simpleParser } from 'mailparser';
 import nodemailer from 'nodemailer';
 import type { EmailConfig } from '../config/index.js';
 import type { EmailDirection, EmailMessageDoc } from '../domain/entities.js';
-import type { EmailMessageRecord } from '../storage/repositories/emails.js';
+import type { ChatContext, Person } from '../domain/types.js';
+import type { EmailDraft, EmailsRepo, EmailMessageRecord } from '../storage/repositories/emails.js';
 import { childLogger } from '../utils/logger.js';
 
 const log = childLogger('email');
@@ -15,7 +16,10 @@ const MAX_STORED_BODY_CHARS = 12_000;
 const MAX_AUDIT_BODY_CHARS = 3_200;
 const MAX_TELEGRAM_AUDIT_CHARS = 3_900;
 
-export interface EmailStore {
+export interface EmailStore extends Pick<
+  EmailsRepo,
+  'bindOwner' | 'saveDraft' | 'takeDraft' | 'completeDraft' | 'claimAudit' | 'releaseAudit'
+> {
   recordIfNew(
     doc: Omit<EmailMessageDoc, 'createdAt'>,
   ): Promise<{ inserted: boolean; record: EmailMessageRecord | null }>;
@@ -47,6 +51,7 @@ export interface ImapClientLike {
 
 export interface SmtpTransportLike {
   sendMail(mail: {
+    messageId: string;
     from: string;
     to: string | string[];
     subject: string;
@@ -129,19 +134,23 @@ export function formatTelegramAuditMessage(
 export class EmailService {
   private telegramApi?: Pick<Api, 'sendMessage'>;
   private smtpTransport?: SmtpTransportLike;
+  private readonly authorized: (id: number) => Promise<boolean>;
   private readonly createImapClient: () => ImapClientLike;
 
   constructor(
     private readonly config: EmailConfig,
     private readonly emails: EmailStore,
-    private readonly users?: {
+    _users?: {
       findByHandle(handle: string): Promise<{ telegramId: number } | null>;
     },
     options?: {
+      authorized?: (id: number) => Promise<boolean>;
       createImapClient?: () => ImapClientLike;
       smtpTransport?: SmtpTransportLike;
     },
   ) {
+    this.authorized = options?.authorized ?? (async () => true);
+    if (config.ownerTelegramId) emails.bindOwner(config.ownerTelegramId);
     this.smtpTransport = options?.smtpTransport;
     this.createImapClient =
       options?.createImapClient ??
@@ -159,15 +168,22 @@ export class EmailService {
   }
 
   get enabled(): boolean {
-    return this.config.enabled;
+    const owner = this.config.ownerTelegramId;
+    return Boolean(
+      this.config.enabled &&
+      owner &&
+      Number.isSafeInteger(owner) &&
+      owner > 0 &&
+      (this.config.auditChatId === undefined || this.config.auditChatId === owner),
+    );
   }
 
   get canReceive(): boolean {
-    return this.config.canReceive;
+    return this.enabled && this.config.canReceive;
   }
 
   get canSend(): boolean {
-    return this.config.canSend;
+    return this.enabled && this.config.canSend;
   }
 
   get address(): string | undefined {
@@ -182,9 +198,7 @@ export class EmailService {
     if (!this.enabled || !this.config.address) {
       return 'Email non configurata o disabilitata.';
     }
-    const auditTarget =
-      this.config.auditHandle ??
-      (this.config.auditChatId !== undefined ? String(this.config.auditChatId) : 'non configurato');
+    const auditTarget = this.config.ownerTelegramId;
     return `Casella Gooneuro: ${this.config.address} (ricezione=${this.canReceive ? 'attiva' : 'off'}, invio=${this.canSend ? 'attivo' : 'off'}, copia audit -> ${auditTarget}).`;
   }
 
@@ -202,40 +216,56 @@ export class EmailService {
     return this.smtpTransport;
   }
 
-  private async resolveAuditChatId(): Promise<number | null> {
-    if (
-      typeof this.config.auditChatId === 'number' &&
-      Number.isSafeInteger(this.config.auditChatId)
-    ) {
-      return this.config.auditChatId;
-    }
-    if (!this.users || !this.config.auditHandle) return null;
-    const found = await this.users.findByHandle(this.config.auditHandle).catch(() => null);
-    return found?.telegramId ?? null;
+  isOwner(person: Person, context: ChatContext): boolean {
+    return (
+      this.enabled &&
+      !context.withoutHistory &&
+      !context.isGroup &&
+      context.chatId === person.telegramId &&
+      person.telegramId === this.config.ownerTelegramId
+    );
   }
 
-  async deliverAuditCopy(record: EmailMessageRecord): Promise<boolean> {
-    if (!this.telegramApi) return false;
-    const chatId = await this.resolveAuditChatId();
-    if (chatId === null) {
-      log.warn({ auditHandle: this.config.auditHandle }, 'cannot resolve email audit chat id');
+  async mayAccess(person: Person, context: ChatContext) {
+    return this.isOwner(person, context) && (await this.authorized(person.telegramId));
+  }
+
+  private async assertOwner(person: Person, context: ChatContext) {
+    if (!(await this.mayAccess(person, context)))
+      throw new Error('Casella riservata alla chat privata del titolare.');
+  }
+
+  private async deliverAuditCopy(record: EmailMessageRecord): Promise<boolean> {
+    const chatId = this.config.ownerTelegramId;
+    if (!this.enabled || !chatId || record.ownerTelegramId !== chatId || !this.telegramApi)
       return false;
-    }
+    if (!(await this.authorized(chatId))) return false;
+    if (!(await this.emails.claimAudit(record.direction, record.messageId))) return false;
     try {
-      await this.telegramApi.sendMessage(chatId, formatTelegramAuditMessage(record));
+      await this.telegramApi.sendMessage(chatId, formatTelegramAuditMessage(record), {
+        protect_content: true,
+        link_preview_options: { is_disabled: true },
+      });
       await this.emails.markAuditNotified(record.direction, record.messageId);
       return true;
-    } catch (err) {
-      log.warn(
-        { err, chatId, direction: record.direction, messageId: record.messageId },
-        'telegram email audit delivery failed; will retry',
-      );
+    } catch (error) {
+      // Only a definitive rejection can be retried without duplicating an audit copy.
+      const code =
+        error && typeof error === 'object' && 'error_code' in error ? error.error_code : undefined;
+      if (typeof code === 'number' && code >= 400 && code < 500)
+        await this.emails.releaseAudit(record.direction, record.messageId);
+      log.warn({ direction: record.direction, code }, 'email audit delivery unconfirmed');
       return false;
     }
   }
 
   async flushPendingAudits(): Promise<number> {
-    if (!this.telegramApi) return 0;
+    if (
+      !this.enabled ||
+      !this.telegramApi ||
+      !(await this.authorized(this.config.ownerTelegramId!))
+    )
+      return 0;
     const pending = await this.emails.listPendingAudit(20);
     let sent = 0;
     for (const record of pending) {
@@ -244,56 +274,102 @@ export class EmailService {
     return sent;
   }
 
-  async sendEmail(input: SendEmailInput): Promise<SendEmailResult> {
-    if (!this.canSend || !this.config.address) {
-      throw new Error('Invio email non configurato o disabilitato.');
-    }
-    const recipients = normalizeRecipientList(input.to);
-    if (recipients.length === 0) {
-      throw new Error('Destinatario email non valido.');
-    }
-    const subject = sanitizeHeaderLine(input.subject || '(senza oggetto)').slice(0, 300);
+  async prepareDraft(
+    person: Person,
+    context: ChatContext,
+    input: SendEmailInput,
+  ): Promise<EmailDraft> {
+    await this.assertOwner(person, context);
+    if (!this.canSend || !this.config.address) throw new Error('SMTP disabilitato.');
+    const addresses = Array.isArray(input.to) ? input.to : input.to.split(/[,;]+/);
+    const to = normalizeRecipientList(input.to);
+    const subject = sanitizeHeaderLine(input.subject || '(senza oggetto)');
     const text = input.text.trim();
-    if (!text) {
-      throw new Error('Il corpo dell’email non può essere vuoto.');
-    }
-    const inReplyTo = input.inReplyTo ? sanitizeHeaderLine(input.inReplyTo) : undefined;
-    const replyTo = input.replyTo ? sanitizeHeaderLine(input.replyTo) : undefined;
-
-    const info = await this.getSmtpTransport().sendMail({
-      from: formatFromAddress(this.config.displayName, this.config.address),
-      to: recipients,
+    if (
+      !to.length ||
+      to.length > 5 ||
+      addresses.length !== to.length ||
+      addresses.some((a) => /[\r\n]/.test(a)) ||
+      !text ||
+      subject.length > 300 ||
+      text.length + subject.length + to.join(', ').length > 3000 ||
+      (input.inReplyTo && !/^<[^<>\s]{1,250}>$/.test(input.inReplyTo))
+    )
+      throw new Error(
+        'Verifica destinatari e contenuto. Massimo 5 destinatari e 3000 caratteri complessivi.',
+      );
+    const token = randomUUID();
+    const draft: EmailDraft = {
+      token,
+      ownerTelegramId: person.telegramId,
+      address: this.config.address,
+      to,
       subject,
       text,
-      ...(inReplyTo ? { inReplyTo } : {}),
-      ...(replyTo ? { replyTo } : {}),
-    });
-
-    const messageId = info.messageId?.trim() || `<${randomUUID()}@gooneuro.local>`;
-    const now = new Date();
-    const { record } = await this.emails.recordIfNew({
-      direction: 'outbound',
-      messageId,
-      from: this.config.address,
-      to: recipients,
-      subject,
-      textBody: text.slice(0, MAX_STORED_BODY_CHARS),
-      snippet: text.replace(/\s+/g, ' ').trim().slice(0, 240),
-      ...(inReplyTo ? { inReplyTo } : {}),
-      receivedAt: now,
-      auditNotifiedAt: null,
-    });
-
-    const audited = record ? await this.deliverAuditCopy(record) : false;
-    return {
-      messageId,
-      recordId: record?._id,
-      sentTo: recipients,
-      audited,
+      ...(input.inReplyTo ? { inReplyTo: input.inReplyTo } : {}),
+      state: 'draft',
+      expiresAt: new Date(Date.now() + 600_000),
+      messageId: `<${token}@${this.config.address.split('@').at(-1)}>`,
     };
+    await this.emails.saveDraft(draft);
+    return draft;
+  }
+
+  async confirmDraft(
+    person: Person,
+    context: ChatContext,
+    token: string,
+    cancel = false,
+  ): Promise<SendEmailResult | 'cancelled' | 'expired' | 'unknown'> {
+    await this.assertOwner(person, context);
+    if (!this.canSend || !this.config.address || !this.telegramApi) return 'expired';
+    const draft = await this.emails.takeDraft(
+      token,
+      person.telegramId,
+      this.config.address,
+      cancel,
+    );
+    if (!draft) return 'expired';
+    if (cancel) return 'cancelled';
+    if (!(await this.mayAccess(person, context))) return 'expired';
+    // The durable latch is set BEFORE the SMTP call. A lost response must not trigger a replay.
+    const { to, subject, text, inReplyTo, messageId } = draft;
+    try {
+      await this.getSmtpTransport().sendMail({
+        messageId,
+        from: formatFromAddress(this.config.displayName, draft.address),
+        to,
+        subject,
+        text,
+        ...(inReplyTo ? { inReplyTo } : {}),
+      });
+      const { record } = await this.emails.recordIfNew({
+        direction: 'outbound',
+        ownerTelegramId: person.telegramId,
+        messageId,
+        from: draft.address,
+        to,
+        subject,
+        textBody: text,
+        snippet: text.replace(/\s+/g, ' ').slice(0, 240),
+        ...(inReplyTo ? { inReplyTo } : {}),
+        receivedAt: new Date(),
+        auditNotifiedAt: null,
+      });
+      if (!record) return 'unknown';
+      await this.emails.completeDraft(token);
+      const audited = await this.deliverAuditCopy(record).catch(() => false);
+      return { messageId, recordId: record._id, sentTo: to, audited };
+    } catch {
+      log.warn('SMTP or persistence outcome unknown, automatic retry suppressed');
+      return 'unknown';
+    }
   }
 
   async pollInbox(): Promise<{ fetched: number; audited: number }> {
+    const owner = this.config.ownerTelegramId;
+    if (!this.enabled || !owner || !(await this.authorized(owner)))
+      return { fetched: 0, audited: 0 };
     let audited = await this.flushPendingAudits();
     if (!this.canReceive) {
       return { fetched: 0, audited };
@@ -338,8 +414,10 @@ export class EmailService {
               ? parsed.date
               : new Date();
 
+          if (!(await this.authorized(owner))) break;
           const saved = await this.emails.recordIfNew({
             direction: 'inbound',
+            ownerTelegramId: this.config.ownerTelegramId!,
             messageId,
             imapUid: msg.uid,
             from,
@@ -362,8 +440,8 @@ export class EmailService {
           }
         }
       }
-    } catch (err) {
-      log.warn({ err }, 'IMAP inbox poll failed');
+    } catch {
+      log.warn('IMAP inbox poll failed');
     } finally {
       try {
         lock?.release();
@@ -382,15 +460,32 @@ export class EmailService {
     return { fetched, audited };
   }
 
-  async listRecent(limit = 10, direction?: EmailDirection): Promise<EmailMessageRecord[]> {
+  async listRecent(
+    person: Person,
+    context: ChatContext,
+    limit = 10,
+    direction?: EmailDirection,
+  ): Promise<EmailMessageRecord[]> {
+    await this.assertOwner(person, context);
     return this.emails.listRecent(limit, direction);
   }
 
-  async search(query: string, limit = 10): Promise<EmailMessageRecord[]> {
+  async search(
+    person: Person,
+    context: ChatContext,
+    query: string,
+    limit = 10,
+  ): Promise<EmailMessageRecord[]> {
+    await this.assertOwner(person, context);
     return this.emails.search(query, limit);
   }
 
-  async read(idOrMessageId: string): Promise<EmailMessageRecord | null> {
+  async read(
+    person: Person,
+    context: ChatContext,
+    idOrMessageId: string,
+  ): Promise<EmailMessageRecord | null> {
+    await this.assertOwner(person, context);
     return this.emails.getById(idOrMessageId);
   }
 }

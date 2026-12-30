@@ -1,3 +1,4 @@
+import { recentModelAttempts } from '../providers/llm/requestContext.js';
 import { execFile } from 'node:child_process';
 import { readdir, readFile, statfs } from 'node:fs/promises';
 import { cpus, freemem, loadavg, totalmem, uptime } from 'node:os';
@@ -668,6 +669,19 @@ export class SystemInfoService {
             sections.push(formatGemRouterCatalogForTelegram(liveCatalog.catalog).split('\n'));
           }
           const configured = renderModels(this.config, quotaReport, input.operatorSession === true);
+          const attempts = recentModelAttempts(input.chatId);
+          if (attempts.length) {
+            const observed = new Map<string, string>();
+            for (const a of attempts) if (a.observed) observed.set(a.stage, a.observed);
+            configured.push('Ultimi modelli osservati in questa chat');
+            for (const [stage, model] of observed)
+              configured.push('• ' + stage + ' · ' + (safeDisplayText(model) ?? 'non disponibile'));
+            configured.push(
+              `• ${attempts.length} tentativi recenti, ${attempts.filter((a) => a.status !== 'ok').length} non riusciti, ${attempts.reduce((sum, a) => sum + a.tokens, 0)} token registrati.`,
+            );
+          }
+          if (liveCatalog?.ok && this.modelCatalog?.ageSeconds !== undefined)
+            configured.push(`• Catalogo aggiornato ${this.modelCatalog.ageSeconds} s fa.`);
           if (liveCatalog && !liveCatalog.ok) {
             configured.push(
               '• Catalogo live GemRouter non disponibile al momento: quote esterne non aggiornate.',
@@ -857,10 +871,10 @@ function renderModels(
     ],
     ['Scene', config.brain?.sceneModel],
     ['Cortex', config.brain?.cortex?.model],
-    ['Evaluator', config.brain?.evaluatorModel],
-    ['Planner', config.brain?.plannerModel],
+    ['Evaluator alternativo a Cortex', config.brain?.evaluatorModel],
+    ['Planner conversazionale', 'locale'],
     ['Reply', config.brain?.replyModel],
-    ['Ranker', config.brain?.rankerModel],
+    ['Ranker conversazionale', 'locale'],
     ['Learn planner', config.env?.CAPABILITY_LOCAL_DEVELOPMENT_PLANNER_MODEL],
     ['Learn coder', config.env?.CAPABILITY_LOCAL_DEVELOPMENT_CODER_MODEL],
     ['Learn reviewer', config.env?.CAPABILITY_LOCAL_DEVELOPMENT_REVIEW_MODEL],

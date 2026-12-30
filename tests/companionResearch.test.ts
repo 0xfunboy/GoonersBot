@@ -15,6 +15,27 @@ const evidence = (id: string, url: string, excerpt: string): ResearchEvidence =>
 });
 
 describe('bounded research evidence', () => {
+  it('reports the title of a failed read without citing it as verified evidence', async () => {
+    const result = await runBoundedResearch('example', {
+      search: async (query) => ({
+        query,
+        results: [{ title: 'Metadata only', url: 'https://fixture.invalid/', content: '' }],
+      }),
+      read: async () => [
+        {
+          title: 'Metadata only',
+          url: 'https://fixture.invalid/',
+          text: 'Metadata only',
+          facts: [],
+          outboundLinks: [],
+        },
+      ],
+    });
+    expect(result?.sources).toEqual([]);
+    expect(result?.block).toContain(
+      '[unverified search excerpt] https://fixture.invalid/ Title only: Metadata only',
+    );
+  });
   it('caps searches and opened pages, dates/hashes actual content, and follows safe redirect identity', async () => {
     const search = vi.fn(async (query: string) => ({
       query,

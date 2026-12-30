@@ -1,66 +1,57 @@
 import type { Storage } from '../storage/index.js';
 
-/**
- * Terms of use state. Ports the accept/decline flow. On decline, the user's custom stored data
- * is cleared (messages, facts, long-lived memory/social state, modes they created and PII) while
- * safety bookkeeping (terms + bans) is retained - matching the documented terms text.
- */
+/** The Telegram adapter supplies the verified id. Display handles never authorize actions. */
 export class TermsService {
   constructor(
     private readonly storage: Storage,
     private readonly eraseWork?: (actorTelegramId: number) => Promise<void>,
   ) {}
 
-  hasAccepted(handle: string): Promise<boolean> {
-    return this.storage.terms.hasAccepted(handle);
+  hasAccepted(_handle: string, telegramId: number): Promise<boolean> {
+    return this.storage.terms.hasAccepted(telegramId);
+  }
+  hasDeclined(_handle: string, telegramId: number): Promise<boolean> {
+    return this.storage.terms.hasDeclined(telegramId);
   }
 
-  hasDeclined(handle: string): Promise<boolean> {
-    return this.storage.terms.hasDeclined(handle);
+  accept(handle: string, telegramId: number): Promise<void> {
+    return this.storage.terms.accept(handle, telegramId);
   }
 
-  accept(handle: string): Promise<void> {
-    return this.storage.terms.accept(handle);
+  async decline(handle: string, telegramId: number): Promise<void> {
+    // Fence every new interaction first. An interrupted purge remains denied and resumable.
+    const revision = await this.storage.terms.decline(handle, telegramId);
+    await this.finishErasure(telegramId, revision);
   }
 
-  async decline(handle: string): Promise<void> {
-    await this.clearUserData(handle);
-    await this.storage.terms.decline(handle);
+  async recoverPending(): Promise<void> {
+    for (;;) {
+      const pending = await this.storage.terms.pendingErasures();
+      for (const consent of pending) await this.finishErasure(consent._id, consent.revision);
+      if (pending.length < 100) return;
+    }
   }
 
-  /** Wipe a user's custom data across collections (used on decline). */
-  async clearUserData(handle: string): Promise<void> {
-    // Resolve the immutable actor id before scrubPii. Inbox payloads may include message text and
-    // reply context, so active receipts participate in the same erasure boundary.
-    const user = await this.storage.users.findByHandle(handle);
-    if (user?.telegramId && this.eraseWork) await this.eraseWork(user.telegramId);
-    // Historical usernames are linked only through observed immutable IDs. Fence miners before
-    // deleting source rows, including jobs whose model call started before this revocation.
-    const aliases =
-      user?.telegramId && this.storage.users.listAliasesByTelegramId
-        ? await this.storage.users.listAliasesByTelegramId(user.telegramId)
-        : [handle];
-    if (user?.telegramId && this.storage.eraseMemoryDerivedData)
-      await this.storage.eraseMemoryDerivedData(user.telegramId, [
-        ...new Set([handle, ...aliases]),
-      ]);
+  private async finishErasure(telegramId: number, revision: number): Promise<void> {
+    const aliases = await this.storage.users.listAliasesByTelegramId(telegramId);
+    // Never use the callback's username to choose which user's data to erase.
+    await this.storage.eraseMemoryDerivedData(telegramId, aliases);
+    await this.eraseWork?.(telegramId);
     await Promise.all([
-      this.storage.messages.deleteByUser(handle),
-      this.storage.facts.deleteByUser(handle),
-      this.storage.modes.deleteByCreator(handle),
-      this.storage.users.scrubPii(handle),
-      this.storage.memoryItems.deleteByHandleEverywhere(handle),
-      this.storage.socialProfiles.deleteByHandleEverywhere(handle),
-      ...(user?.telegramId ? [this.storage.updateInbox.redactByActor(user.telegramId)] : []),
+      this.storage.paroliere.eraseActor(telegramId, aliases),
+      this.storage.cruciverba.eraseActor(telegramId, aliases),
+      this.storage.updateInbox.redactByActor(telegramId),
     ]);
-    for (const alias of aliases.filter((alias) => alias.toLowerCase() !== handle.toLowerCase())) {
+    for (const alias of aliases) {
       await Promise.all([
-        this.storage.messages.deleteByUser(alias),
+        this.storage.messages.deleteByUser(alias, telegramId),
         this.storage.facts.deleteByUser(alias),
+        this.storage.modes.deleteByCreator(alias),
         this.storage.memoryItems.deleteByHandleEverywhere(alias),
-        this.storage.socialProfiles.deleteByHandleEverywhere(alias),
-        this.storage.users.scrubPii(alias),
+        this.storage.socialProfiles.deleteByHandleEverywhere(alias, telegramId),
       ]);
     }
+    await this.storage.users.scrubActor(telegramId);
+    await this.storage.terms.completeErasure(telegramId, revision, aliases);
   }
 }

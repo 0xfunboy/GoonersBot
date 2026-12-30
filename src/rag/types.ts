@@ -24,3 +24,44 @@ export function cosineSimilarity(a: number[], b: number[]): number {
   const score = dot / (Math.sqrt(normA) * Math.sqrt(normB));
   return Number.isFinite(score) ? score : 0;
 }
+
+/** One embedding coordinate system. Never infer it from a vector length alone. */
+export interface EmbeddingSpace {
+  model: string;
+  version: string;
+  dim: number;
+}
+export interface EmbeddingBatch {
+  space?: EmbeddingSpace;
+  vectors: number[][];
+}
+export function sameEmbeddingSpace(
+  a: EmbeddingSpace | undefined,
+  b: EmbeddingSpace | undefined,
+): boolean {
+  return Boolean(
+    a?.model &&
+    a.version &&
+    a.dim > 0 &&
+    a.model === b?.model &&
+    a.version === b.version &&
+    a.dim === b.dim,
+  );
+}
+export function compatibleCosine(
+  batch: EmbeddingBatch | undefined,
+  doc: { embedding?: number[]; embeddingSpace?: EmbeddingSpace },
+  dim: number,
+): number | null {
+  const query = batch?.vectors[0];
+  if (
+    !query ||
+    !doc.embedding ||
+    !sameEmbeddingSpace(batch?.space, doc.embeddingSpace) ||
+    query.length !== dim ||
+    doc.embedding.length !== dim ||
+    batch?.space?.dim !== dim
+  )
+    return null;
+  return cosineSimilarity(query, doc.embedding);
+}

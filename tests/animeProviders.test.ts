@@ -144,7 +144,9 @@ describe('AnilistProvider', () => {
     });
 
   it('issues a POST GraphQL query and parses the page', async () => {
-    const fetchMock = vi.fn(async () => jsonResponse({ data: { Page: { media: [TANYA_NODE] } } }));
+    const fetchMock = vi.fn(async (_url: unknown, _init?: RequestInit) =>
+      jsonResponse({ data: { Page: { media: [TANYA_NODE] } } }),
+    );
     vi.stubGlobal('fetch', fetchMock);
 
     const results = await new AnilistProvider(config).search('tanya');

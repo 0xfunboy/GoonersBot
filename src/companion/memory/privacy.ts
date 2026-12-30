@@ -66,6 +66,20 @@ export class MemoryPrivacyGuard {
     );
   }
 
+  async blockSources(chatId: number, ids: number[]): Promise<void> {
+    if (!ids.length) return;
+    const erasedAt = new Date();
+    await this.col.bulkWrite(
+      [...new Set(ids)].map((id) => ({
+        updateOne: {
+          filter: { _id: digest(`message:${chatId}:${id}`) },
+          update: { $set: { erasedAt } },
+          upsert: true,
+        },
+      })),
+    );
+  }
+
   async allowsSources(chatId: number, sourceIds: number[]): Promise<boolean> {
     return this.allowed(sourceIds.map((id) => digest(`message:${chatId}:${id}`)));
   }

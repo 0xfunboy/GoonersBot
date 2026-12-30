@@ -21,7 +21,68 @@ export interface VisibleWorkReader {
     person: Person,
     context: ChatContext,
     language: string,
+    target?: VisibleWorkReference,
   ): Promise<string | null>;
+}
+
+function archiveMessageIds(job: AnimeArchiveJobDoc): number[] {
+  return [
+    ...new Set(
+      [
+        job.destination?.replyToMessageId,
+        ...job.episodes.flatMap((ep) => [ep.receipt?.messageId, ...(ep.receipt?.messageIds ?? [])]),
+      ].filter((id): id is number => typeof id === 'number' && id > 0),
+    ),
+  ];
+}
+
+/** Select across adapters before invoking any of them. A receipt is never a recency hint. */
+export function resolveControlTarget(
+  visible: readonly VisibleWorkReference[],
+  context: Pick<ChatContext, 'repliedToMessageId'>,
+  interactions: TurnUnderstanding['interactions'],
+  target?: VisibleWorkReference,
+): VisibleWorkReference | null {
+  const refs = new Set(
+    interactions
+      .flatMap((item) => item.referentIds)
+      .filter((id) => id.startsWith('work:'))
+      .map((id) => id.slice(5)),
+  );
+  const receipt = context.repliedToMessageId;
+  const resume = interactions.some((i) => ['resume', 'continue_work'].includes(i.kind));
+  const candidates = visible.filter((item) => {
+    if (receipt !== undefined) return item.messageIds?.includes(receipt);
+    if (refs.size) return refs.has(item.id);
+    return resume
+      ? [
+          'paused',
+          'partial',
+          'cancelled',
+          'failed',
+          'stale',
+          'waiting_for_user',
+          'retry_scheduled',
+        ].includes(item.state)
+      : !['done', 'completed', 'failed', 'cancelled', 'applied'].includes(item.state);
+  });
+  const selected = candidates[0];
+  if (
+    !selected ||
+    candidates.length !== 1 ||
+    refs.size > 1 ||
+    (refs.size && !refs.has(selected.id))
+  )
+    return null;
+  if (
+    target &&
+    (target.id !== selected.id ||
+      target.kind !== selected.kind ||
+      target.revision !== selected.revision ||
+      (target.revision === undefined && target.updatedAt !== selected.updatedAt))
+  )
+    return null;
+  return selected;
 }
 
 /**
@@ -63,6 +124,7 @@ export class ExistingVisibleWorkReader implements VisibleWorkReader {
         id: job.id,
         kind: 'anime_archive' as const,
         state: job.paused ? 'paused' : job.state,
+        messageIds: archiveMessageIds(job),
         label: `${job.series.title}: ${job.scope === 'series' ? 'serie' : `episodio ${job.episodes[0]?.number ?? '?'}`}`,
         updatedAt: job.updatedAt.toISOString(),
       })),
@@ -85,6 +147,7 @@ export class ExistingVisibleWorkReader implements VisibleWorkReader {
     person: Person,
     context: ChatContext,
     language: string,
+    target?: VisibleWorkReference,
   ): Promise<string | null> {
     const operations = understanding.interactions.filter((operation) =>
       ['status', 'cancel', 'pause', 'resume', 'continue_work', 'amend_work'].includes(
@@ -101,49 +164,10 @@ export class ExistingVisibleWorkReader implements VisibleWorkReader {
     };
     const visible = await this.listVisible(query);
     if (!visible.length) return null;
-    const archive = await this.storage.animeArchive.jobs.listVisibleForActor({
-      ...query,
-      includeRecentTerminal: true,
-    });
+    const selected = resolveControlTarget(visible, context, operations, target);
+    if (!selected || operations.filter((op) => op.kind !== 'status').length > 1) return null;
     const replies: string[] = [];
     for (const operation of operations) {
-      const refs = new Set(operation.referentIds.map((id) => id.replace(/^work:/u, '')));
-      // Telegram reply is authoritative only if it resolves to an actual receipt in this scope.
-      const replied =
-        context.repliedToMessageId === undefined
-          ? []
-          : archive.filter(
-              (job) =>
-                job.destination.replyToMessageId === context.repliedToMessageId ||
-                job.episodes.some(
-                  (episode) =>
-                    episode.receipt?.messageId === context.repliedToMessageId ||
-                    episode.receipt?.messageIds?.includes(context.repliedToMessageId!),
-                ),
-            );
-      let candidates = replied.length
-        ? visible.filter((item) => replied.some((job) => job.id === item.id))
-        : visible.filter((item) => refs.has(item.id));
-      if (!candidates.length && refs.size) continue; // Never redirect a control aimed at another task.
-      if (!candidates.length)
-        candidates = visible.filter((item) =>
-          ['resume', 'continue_work'].includes(operation.kind)
-            ? ['cancelled', 'paused', 'partial', 'failed', 'stale'].includes(item.state)
-            : !['done', 'failed', 'cancelled', 'applied'].includes(item.state),
-        );
-      if (!candidates.length) continue;
-      if (candidates.length !== 1) {
-        replies.push(
-          italian
-            ? `A quale lavoro ti riferisci? ${candidates
-                .slice(0, 3)
-                .map((item) => item.label.slice(0, 100))
-                .join(' · ')}`
-            : 'Which request do you mean? Reply to the relevant result.',
-        );
-        continue;
-      }
-      const selected = candidates[0]!;
       if (selected.kind === 'local_development') {
         const actor = {
           actorTelegramId: person.telegramId,
@@ -179,6 +203,9 @@ export class ExistingVisibleWorkReader implements VisibleWorkReader {
       let job = await this.storage.animeArchive.jobs.get(selected.id);
       if (
         !job ||
+        job.updatedAt.toISOString() !== selected.updatedAt ||
+        (context.repliedToMessageId !== undefined &&
+          !archiveMessageIds(job).includes(context.repliedToMessageId)) ||
         job.requesterTelegramId !== person.telegramId ||
         job.destination.chatId !== context.chatId ||
         (job.destination.threadId ?? null) !== (context.threadId ?? null)

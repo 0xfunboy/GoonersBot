@@ -187,13 +187,13 @@ describe('learn notifier bounds what it announces', () => {
 
   it('never announces a stale job, which is runnable rather than finished', async () => {
     // listTerminal filters it out; this asserts the notifier is not handed one by mistake either.
-    const notify = vi.fn(async () => true);
+    const notify = vi.fn(async (_event: { nextCommand?: string | undefined }) => true);
     await runLearnNotifyJob({ enabled: true, listTerminal: async () => [] }, storage(), notify);
     expect(notify).not.toHaveBeenCalled();
   });
 
   it('announces a genuinely finished job with its next command', async () => {
-    const notify = vi.fn(async () => true);
+    const notify = vi.fn(async (_event: { nextCommand?: string | undefined }) => true);
     const result = await runLearnNotifyJob(
       { enabled: true, listTerminal: async () => [job()] },
       storage(),

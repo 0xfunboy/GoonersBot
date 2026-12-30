@@ -1,4 +1,4 @@
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { commandHandlers } from '../src/telegram/handlers/commands/index.js';
 import { aliasesForCommand } from '../src/telegram/handlers/commands/aliases.js';
@@ -38,7 +38,7 @@ const lines: string[] = [
   '',
   `Static commands: **${commandHandlers.length}**. Capability Forge may install additional dynamic commands at runtime; use \`/capabilities\` for built-in readiness and installed recipes.`,
   '',
-  'Access model: `admin` means group administrator **or** bot admin; `bot admin` means either a bootstrap/root handle from `ADMIN_HANDLES` or a runtime grant persisted by immutable Telegram user ID; `learn admin` means bot admin or an immutable local-development admin ID. Except for `/start`, `/tos`/`/terms`, and `/help`, commands also pass through the approval gate.',
+  'Access model: `admin` means group administrator **or** bot admin; `bot admin` means either a bootstrap/root ID from `ADMIN_TELEGRAM_IDS` or a runtime grant persisted by immutable Telegram user ID; `learn admin` means bot admin or an immutable local-development admin ID. Except for `/start`, `/tos`/`/terms`, and `/help`, commands also pass through the approval gate.',
   '',
   'Anime note: `/anime` is the release/catalog command. AnimeUnity/HentaiSaturn availability, single-episode rehost, and current-season bulk rehost are natural-language `anime_archive` actions rather than separate slash commands. Archive delivery preserves the source and enforces one episode = one Telegram file.',
   '',
@@ -73,4 +73,11 @@ for (const { language, heading, intro } of languages) {
 
 const output = `${lines.join('\n').trim()}\n`;
 await writeFile(resolve(process.cwd(), 'docs/COMMANDS.md'), output, 'utf8');
+const readmePath = resolve(process.cwd(), 'README.md');
+const readme = await readFile(readmePath, 'utf8');
+const updated = readme.replace(
+  /\*\*\d+ static slash commands\*\*/,
+  `**${commandHandlers.length} static slash commands**`,
+);
+if (updated !== readme) await writeFile(readmePath, updated, 'utf8');
 console.log(`Generated docs/COMMANDS.md (${commandHandlers.length} static commands, 3 languages)`);

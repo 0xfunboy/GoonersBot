@@ -1,3 +1,5 @@
+import { roundNotes, type RoundOptions } from '../roundOptions.js';
+import { scoreEvent, StaleRound, RepeatedMove } from '../roundStore.js';
 import type { LLMProvider } from '../../providers/llm/types.js';
 import { generateCruciverbaPuzzle } from './generator.js';
 import { parseCruciverbaSlot, parseSlotGuessLine } from './intent.js';
@@ -25,11 +27,17 @@ function formatMaskedWord(word: CruciverbaPlacedWord): string {
     .join(' ');
 }
 
+let lastRoundNumber = 0;
+
 export class CruciverbaService {
   constructor(
     private readonly repo: CruciverbaRepository = new CruciverbaRepository(),
     private readonly llm?: LLMProvider,
   ) {}
+
+  forTopic(topicId: number | null, messageId?: number, actorId?: number): CruciverbaService {
+    return new CruciverbaService(this.repo.scoped({ topicId, messageId, actorId }), this.llm);
+  }
 
   async getActiveGame(chatId: number): Promise<CruciverbaGameState | null> {
     return this.repo.getActiveGame(chatId);
@@ -51,10 +59,15 @@ export class CruciverbaService {
     return this.repo.setTransientMessageIds(chatId, roundNumber, messageIds);
   }
 
+  teamAction(chatId: number, action: 'entra' | 'esci' | 'squadra') {
+    return this.repo.teamAction(chatId, action);
+  }
+
   async startRound(
     chatId: number,
     starter: CruciverbaPlayer,
     customTheme?: string,
+    options: RoundOptions = {},
   ): Promise<{ text: string; imageBuffer: Buffer; game: CruciverbaGameState }> {
     const existing = await this.repo.getActiveGame(chatId);
     if (existing) {
@@ -66,13 +79,15 @@ export class CruciverbaService {
       };
     }
 
+    const mode = await this.repo.newMode(chatId, starter.telegramId, options);
     const usedWords = await this.repo.getUsedWords(chatId);
     const puzzle = await generateCruciverbaPuzzle(this.llm, customTheme, usedWords);
     const now = new Date();
 
     const game: CruciverbaGameState = {
       chatId,
-      roundNumber: Date.now(),
+      ...mode,
+      roundNumber: Math.max(Date.now(), lastRoundNumber + 1),
       theme: puzzle.theme,
       rows: puzzle.layout.rows,
       cols: puzzle.layout.cols,
@@ -80,7 +95,7 @@ export class CruciverbaService {
       words: puzzle.layout.placed.map((p) => ({
         ...p,
         solved: false,
-        revealedIndices: [],
+        revealedIndices: mode.level === 'facile' && p.word.length > 2 ? [0] : [],
       })),
       wrongAttempts: 0,
       status: 'active',
@@ -93,7 +108,19 @@ export class CruciverbaService {
       lastActivityAt: now,
     };
 
-    await this.repo.saveGame(game);
+    lastRoundNumber = game.roundNumber;
+    try {
+      await this.repo.saveGame(game);
+    } catch (error) {
+      if (!(error instanceof StaleRound || error instanceof RepeatedMove)) throw error;
+      const active = await this.repo.getActiveGame(chatId);
+      if (!active) throw error;
+      return {
+        game: active,
+        text: this.formatClues(active),
+        imageBuffer: await renderCruciverbaJpg(active),
+      };
+    }
     const imageBuffer = await renderCruciverbaJpg(game);
 
     const header = [
@@ -140,7 +167,31 @@ export class CruciverbaService {
     player: CruciverbaPlayer,
     rawInput: string,
   ): Promise<CruciverbaGuessResult> {
+    for (let i = 0; i < 5; i++) {
+      try {
+        return await this.applyGuess(chatId, player, rawInput);
+      } catch (error) {
+        if (error instanceof RepeatedMove)
+          return { status: 'invalid', player, pointsAwarded: 0, message: 'Mossa già registrata.' };
+        if (!(error instanceof StaleRound)) throw error;
+      }
+    }
+    return {
+      status: 'invalid',
+      player,
+      pointsAwarded: 0,
+      message: 'La partita è cambiata. Riprova.',
+    };
+  }
+
+  private async applyGuess(
+    chatId: number,
+    player: CruciverbaPlayer,
+    rawInput: string,
+  ): Promise<CruciverbaGuessResult> {
     const game = await this.repo.getActiveGame(chatId);
+    if (game && !this.repo.canPlay(game, player.telegramId))
+      return { status: 'invalid', player, pointsAwarded: 0, message: 'Per giocare usa /c entra.' };
     if (!game) {
       return {
         status: 'no_active_game',
@@ -209,6 +260,7 @@ export class CruciverbaService {
 
     const now = new Date();
     targetSlot.solved = true;
+    targetSlot.solvedById = player.telegramId;
     targetSlot.solvedBy = player.userHandle || player.name || 'giocatore';
     targetSlot.solvedAt = now;
     game.lastSolvedKey = `${targetSlot.number}${targetSlot.direction}`;
@@ -221,15 +273,16 @@ export class CruciverbaService {
       game.status = 'won';
     }
 
-    await this.repo.saveGame(game);
-    const score = await this.repo.recordScore(chatId, player, points, completed);
+    await this.repo.saveGame(game, scoreEvent(player, points, completed));
+    const cumulative = await this.repo.pointsFor(chatId, player.telegramId);
     const imageBuffer = await renderCruciverbaJpg(game, { revealAll: completed });
 
     if (completed) {
       const text = [
         `🏆 <b>CRUCIVERBA COMPLETATO!</b>`,
+        ...roundNotes(game, 'c'),
         `${escapeHtml(player.userHandle)} chiude il tabellone con <b>${targetSlot.number}${targetSlot.direction}: ${escapeHtml(targetSlot.word)}</b>!`,
-        `Punti assegnati: <b>+${points}</b> (bonus chiusura +5) · Totale: <b>${score.totalPoints} pt</b>`,
+        `Punti assegnati: <b>+${points}</b> (bonus chiusura +5) · Totale: <b>${cumulative} pt</b>`,
         '',
         `📊 Classifica: <code>/c top</code> · Nuova sfida: <code>/cruciverba nuova [tema]</code>`,
       ].join('\n');
@@ -244,7 +297,7 @@ export class CruciverbaService {
     }
 
     const text = [
-      `✅ <b>${targetSlot.number}${targetSlot.direction}: ${escapeHtml(targetSlot.word)}</b> — presa da <b>${escapeHtml(player.userHandle)}</b> (+${points} pt, totale ${score.totalPoints} pt)!`,
+      `✅ <b>${targetSlot.number}${targetSlot.direction}: ${escapeHtml(targetSlot.word)}</b> — presa da <b>${escapeHtml(player.userHandle)}</b> (+${points} pt, totale ${cumulative} pt)!`,
       `Mancano <b>${remaining.length}</b> parole.`,
       '',
       this.formatClues(game, true),
@@ -265,7 +318,31 @@ export class CruciverbaService {
     player: CruciverbaPlayer,
     entries: CruciverbaSlotGuessEntry[],
   ): Promise<CruciverbaGuessResult> {
+    for (let i = 0; i < 5; i++) {
+      try {
+        return await this.applyGuessBatch(chatId, player, entries);
+      } catch (error) {
+        if (error instanceof RepeatedMove)
+          return { status: 'invalid', player, pointsAwarded: 0, message: 'Mossa già registrata.' };
+        if (!(error instanceof StaleRound)) throw error;
+      }
+    }
+    return {
+      status: 'invalid',
+      player,
+      pointsAwarded: 0,
+      message: 'La partita è cambiata. Riprova.',
+    };
+  }
+
+  private async applyGuessBatch(
+    chatId: number,
+    player: CruciverbaPlayer,
+    entries: CruciverbaSlotGuessEntry[],
+  ): Promise<CruciverbaGuessResult> {
     const game = await this.repo.getActiveGame(chatId);
+    if (game && !this.repo.canPlay(game, player.telegramId))
+      return { status: 'invalid', player, pointsAwarded: 0, message: 'Per giocare usa /c entra.' };
     if (!game) {
       return {
         status: 'no_active_game',
@@ -301,6 +378,7 @@ export class CruciverbaService {
 
       if (slot.word === entry.word) {
         slot.solved = true;
+        slot.solvedById = player.telegramId;
         slot.solvedBy = player.userHandle || player.name || 'giocatore';
         slot.solvedAt = now;
         game.lastSolvedKey = label;
@@ -326,7 +404,10 @@ export class CruciverbaService {
       game.status = 'won';
     }
 
-    await this.repo.saveGame(game);
+    await this.repo.saveGame(
+      game,
+      solvedCount > 0 ? scoreEvent(player, totalPoints, completed, solvedCount) : undefined,
+    );
 
     if (solvedCount === 0) {
       return {
@@ -338,7 +419,7 @@ export class CruciverbaService {
       };
     }
 
-    const score = await this.repo.recordScore(chatId, player, totalPoints, completed, solvedCount);
+    const cumulative = await this.repo.pointsFor(chatId, player.telegramId);
     const imageBuffer = await renderCruciverbaJpg(game, { revealAll: completed });
 
     if (completed) {
@@ -350,8 +431,9 @@ export class CruciverbaService {
         game,
         message: [
           `🏆 <b>CRUCIVERBA COMPLETATO!</b>`,
+          ...roundNotes(game, 'c'),
           ...feedback,
-          `Punti assegnati a <b>${escapeHtml(player.userHandle)}</b>: <b>+${totalPoints} pt</b> (bonus chiusura +5) · Totale: <b>${score.totalPoints} pt</b>`,
+          `Punti assegnati a <b>${escapeHtml(player.userHandle)}</b>: <b>+${totalPoints} pt</b> (bonus chiusura +5) · Totale: <b>${cumulative} pt</b>`,
           '',
           `📊 Classifica: <code>/c top</code> · Nuova sfida: <code>/cruciverba nuova [tema]</code>`,
         ].join('\n'),
@@ -365,7 +447,7 @@ export class CruciverbaService {
       imageBuffer,
       game,
       message: [
-        `🧩 <b>Risposte di ${escapeHtml(player.userHandle)}</b> (+${totalPoints} pt, totale ${score.totalPoints} pt):`,
+        `🧩 <b>Risposte di ${escapeHtml(player.userHandle)}</b> (+${totalPoints} pt, totale ${cumulative} pt):`,
         ...feedback,
         '',
         `Mancano <b>${remaining.length}</b> parole.`,
@@ -384,6 +466,14 @@ export class CruciverbaService {
       return { text: 'Nessun cruciverba attivo. Avviane uno con <code>/cruciverba</code>!' };
     }
 
+    if (!this.repo.canPlay(game)) return { text: 'Per giocare usa /c entra.' };
+    if (
+      game.level === 'difficile' &&
+      game.words.reduce((sum, w) => sum + w.revealedIndices.length, 0) >=
+        Math.ceil(game.words.length / 3)
+    ) {
+      return { text: 'Indizi esauriti per il livello difficile.' };
+    }
     let target: CruciverbaPlacedWord | undefined;
     if (slotArg) {
       const parsed = parseCruciverbaSlot(slotArg);
@@ -453,6 +543,7 @@ export class CruciverbaService {
     if (!game) {
       return { text: 'Nessun cruciverba attivo da chiudere.' };
     }
+    if (!this.repo.canPlay(game, player.telegramId)) return { text: 'Per giocare usa /c entra.' };
     game.status = 'cancelled';
     game.lastActivityAt = new Date();
     await this.repo.saveGame(game);
@@ -505,7 +596,9 @@ export class CruciverbaService {
       return `${mark} <b>${w.number}${w.direction}.</b> ${escapeHtml(w.clue)}${suffix}`;
     };
 
-    const sections: string[] = [];
+    const sections: string[] = roundNotes(game, 'c');
+    if (game.level === 'difficile')
+      sections.push('Indizi totali disponibili · ' + Math.ceil(game.words.length / 3));
     if (horizontal.length > 0) {
       sections.push(`<b>➡️ ORIZZONTALI (O)</b>\n${horizontal.map(renderLine).join('\n')}`);
     }

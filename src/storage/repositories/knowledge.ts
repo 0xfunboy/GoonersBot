@@ -1,3 +1,4 @@
+import type { EmbeddingSpace } from '../../rag/types.js';
 import type { Collection, Db } from 'mongodb';
 
 /**
@@ -16,6 +17,7 @@ export interface KnowledgeDoc {
   /** Semantic entries may match embeddings; explicit entries require a topic/alias keyword hit. */
   retrievalPolicy?: 'semantic' | 'explicit_alias';
   embedding?: number[];
+  embeddingSpace?: EmbeddingSpace;
   /** 0..1 - baseline importance when keyword scores tie */
   salience: number;
   updatedAt: Date;
@@ -31,6 +33,12 @@ export class KnowledgeRepo {
   static async ensureIndexes(db: Db): Promise<void> {
     const col = db.collection<KnowledgeDoc>('knowledge');
     await col.createIndex({ key: 1 }, { unique: true });
+    await col.createIndex({
+      'embeddingSpace.model': 1,
+      'embeddingSpace.version': 1,
+      'embeddingSpace.dim': 1,
+      key: 1,
+    });
   }
 
   async count(): Promise<number> {
@@ -46,38 +54,70 @@ export class KnowledgeRepo {
     if (entries.length === 0) return;
     const now = new Date();
     await this.col.bulkWrite(
-      entries.map((e) => ({
-        updateOne: {
-          filter: { key: e.key },
-          update: {
-            $set: {
-              key: e.key,
-              topic: e.topic,
-              aliases: e.aliases,
-              text: e.text,
-              tags: e.tags,
-              retrievalPolicy: e.retrievalPolicy ?? 'semantic',
-              salience: e.salience,
-              updatedAt: now,
-            },
+      entries.map((e) => {
+        const sameSource = {
+          $and: (['topic', 'aliases', 'tags', 'text'] as const).map((field) => ({
+            $eq: ['$' + field, { $literal: e[field] }],
+          })),
+        };
+        return {
+          updateOne: {
+            filter: { key: e.key },
+            update: [
+              {
+                $set: {
+                  embedding: { $cond: [sameSource, '$embedding', '$$REMOVE'] },
+                  embeddingSpace: { $cond: [sameSource, '$embeddingSpace', '$$REMOVE'] },
+                  key: { $literal: e.key },
+                  topic: { $literal: e.topic },
+                  aliases: { $literal: e.aliases },
+                  text: { $literal: e.text },
+                  tags: { $literal: e.tags },
+                  retrievalPolicy: e.retrievalPolicy ?? 'semantic',
+                  salience: e.salience,
+                  updatedAt: now,
+                },
+              },
+            ],
+            upsert: true,
           },
-          upsert: true,
-        },
-      })),
+        };
+      }),
     );
   }
 
-  async listMissingEmbedding(embeddingDim: number, limit = 500): Promise<KnowledgeDoc[]> {
+  async listMissingEmbedding(space: EmbeddingSpace, limit = 500): Promise<KnowledgeDoc[]> {
     return this.col
       .find({
-        $or: [{ embedding: { $exists: false } }, { embedding: { $not: { $size: embeddingDim } } }],
+        $or: [
+          { 'embeddingSpace.model': { $ne: space.model } },
+          { 'embeddingSpace.version': { $ne: space.version } },
+          { 'embeddingSpace.dim': { $ne: space.dim } },
+          { embedding: { $not: { $size: space.dim } } },
+        ],
       })
-      .sort({ updatedAt: 1 })
+      .sort({ key: 1 })
       .limit(limit)
       .toArray();
   }
 
-  async setEmbedding(key: string, embedding: number[]): Promise<void> {
-    await this.col.updateOne({ key }, { $set: { embedding, updatedAt: new Date() } });
+  async setEmbedding(
+    source: KnowledgeDoc,
+    embedding: number[],
+    space: EmbeddingSpace,
+  ): Promise<boolean> {
+    if (
+      !space.model ||
+      !space.version ||
+      embedding.length !== space.dim ||
+      !embedding.every(Number.isFinite)
+    )
+      return false;
+    const { key, topic, text, aliases, tags } = source;
+    const result = await this.col.updateOne(
+      { key, topic, text, aliases, tags },
+      { $set: { embedding, embeddingSpace: space, updatedAt: new Date() } },
+    );
+    return result.matchedCount === 1;
   }
 }

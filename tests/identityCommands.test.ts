@@ -21,7 +21,7 @@ function input(
   options: { args?: string[]; context?: Partial<ChatContext> } = {},
 ): HandlerInput {
   return {
-    services: services as HandlerInput['services'],
+    services: services as unknown as HandlerInput['services'],
     person: actor,
     context: { ...baseContext, ...options.context },
     message: { messageText: '', timestamp: new Date() },

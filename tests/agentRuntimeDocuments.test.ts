@@ -33,6 +33,7 @@ function fixture(
     runtime as unknown as {
       registry(input: AgentRuntimeInput): {
         document_create: (ctx: ToolExecutionContext) => Promise<ToolExecutionOutput>;
+        document_read: (ctx: ToolExecutionContext) => Promise<ToolExecutionOutput>;
       };
     }
   ).registry(input);
@@ -57,10 +58,40 @@ function fixture(
       signal: new AbortController().signal,
       metadata: {},
     });
-  return { run, chatCompletion };
+  const read = () =>
+    registry.document_read({
+      request: input.request,
+      action: { query: input.request, args: {} } as ToolExecutionContext['action'],
+      dependencies: new Map(),
+      signal: new AbortController().signal,
+      metadata: {},
+    });
+  return { run, chatCompletion, read };
 }
 
 describe('document runtime content verification', () => {
+  it('uses only PDF references read by the host and discloses clipped content', async () => {
+    const attachment =
+      '--- DOCUMENT name="notes.pdf" source=reply type=application/pdf pages=3 chars=105 truncated=yes ---\n[PDF p. 2]\n42 risultati.\n--- END DOCUMENT ---';
+    const citation = 'notes.pdf [PDF p. 2]';
+    const valid = fixture(['42 risultati. ' + citation], undefined, { attachment });
+    const answer = await valid.read();
+    expect(answer.summary).toContain('Lettura parziale');
+    expect(answer.summary).toContain(citation);
+    expect(answer.evidence).toMatchObject([{ title: citation, claim: '42 risultati.' }]);
+    const invented = fixture(['Valore inventato [PDF p. 88]'], undefined, { attachment });
+    const fallback = await invented.read();
+    expect(fallback.summary).not.toContain('inventato');
+    expect(fallback.summary).toContain('42 risultati.');
+    expect(fallback.summary).toContain(citation);
+  });
+  it('never sends an unreadable PDF to the model as evidence', async () => {
+    const attachment =
+      '--- DOCUMENT name="notes.pdf" source=current type=application/pdf pages=1 chars=0 ---\n[no extractable text]\n[extractor warning: OCR unavailable]\n--- END DOCUMENT ---';
+    const unavailable = fixture([], undefined, { attachment });
+    expect(await unavailable.read()).toMatchObject({ verified: false, summary: 'OCR unavailable' });
+    expect(unavailable.chatCompletion).not.toHaveBeenCalled();
+  });
   const content =
     '1. Scegli tema e ospiti.\n2. Registra una prova audio.\n3. Pubblica e controlla il feed.';
 

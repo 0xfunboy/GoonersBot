@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { authoredInstruction, boundedQuery } from './instruction.js';
 import type {
   ChatContext,
   IncomingMessage,
@@ -21,7 +22,7 @@ import {
   type RuntimeCapabilitySnapshotItem,
 } from '../capabilities/catalog.js';
 
-export const TURN_CONTEXT_VERSION = 1 as const;
+export const TURN_CONTEXT_VERSION = 2 as const;
 export const TURN_UNDERSTANDING_VERSION = 1 as const;
 
 export const interactionKindSchema = z.enum([
@@ -68,6 +69,7 @@ export const visibleWorkReferenceSchema = z
     kind: z.enum(['anime_archive', 'local_development', 'companion_task']),
     state: z.string().min(1).max(80),
     label: z.string().min(1).max(500),
+    messageIds: z.array(z.number().int().positive()).optional(),
     revision: z.number().int().nonnegative().optional(),
     updatedAt: z.string().datetime(),
   })
@@ -109,7 +111,7 @@ const capabilitySnapshotSchema = z
 
 export const turnContextSchema = z
   .object({
-    version: z.literal(TURN_CONTEXT_VERSION),
+    version: z.union([z.literal(1), z.literal(TURN_CONTEXT_VERSION)]),
     botId: z.number().int().positive(),
     updateId: z.number().int().nonnegative(),
     actor: z
@@ -130,6 +132,39 @@ export const turnContextSchema = z
       .strict(),
     originalText: z.string().max(16_000),
     transcript: z.string().max(16_000).nullable(),
+    textSegments: z
+      .array(
+        z
+          .object({
+            source: z.enum(['current', 'reply']),
+            use: z.enum(['instruction', 'context_only']),
+            text: z.string().min(1).max(16_000),
+            telegramId: z.number().int().optional(),
+            messageId: z.number().int().positive().optional(),
+            threadId: z.number().int().optional(),
+          })
+          .strict(),
+      )
+      .max(2)
+      .optional(),
+    // v1 readers have no segment metadata. They must never grant speech authority.
+    speechSegments: z
+      .array(
+        z
+          .object({
+            source: z.enum(['current', 'reply']),
+            text: z.string().min(1).max(16_000),
+            speakerTelegramId: z.number().int().optional(),
+            messageId: z.number().int().positive().optional(),
+            threadId: z.number().int().optional(),
+            startMs: z.number().nonnegative().optional(),
+            endMs: z.number().nonnegative().optional(),
+            use: z.literal('context_only'),
+          })
+          .strict(),
+      )
+      .max(512)
+      .optional(),
     attachmentRefs: z.array(turnReferentSchema).max(20),
     replyRefs: z.array(turnReferentSchema).max(10),
     referents: z.array(turnReferentSchema).max(40),
@@ -151,6 +186,7 @@ export const proposedOperationSchema = z
         args: z.record(z.unknown()),
       })
       .strict(),
+    needsShortQuery: z.literal(true).optional(),
     purpose: z.string().min(1).max(500),
     expectedOutputs: z.array(z.enum(['image', 'video', 'audio', 'document', 'link', 'text'])),
     effect: z.enum(['read', 'compute', 'generate', 'draft', 'write', 'send', 'publish', 'delete']),
@@ -291,7 +327,7 @@ export function buildTurnContext(input: BuildTurnContextInput): TurnContext {
         {
           id: `message:${input.context.chatId}:${input.context.repliedToMessageId}`,
           kind: 'message',
-          label: (input.context.repliedToText ?? 'replied Telegram message').slice(0, 500),
+          label: (input.context.repliedToText?.trim() || 'replied Telegram message').slice(0, 500),
           provenance: 'telegram_reply',
           messageId: input.context.repliedToMessageId,
           ...(input.context.repliedToTelegramId
@@ -315,6 +351,11 @@ export function buildTurnContext(input: BuildTurnContextInput): TurnContext {
     provenance: 'visible_work',
     confidence: 1,
   }));
+  const speechSegments = speechForTurn(input);
+  const originalText = authoredInstruction(input.originalText ?? input.message.messageText).slice(
+    0,
+    16_000,
+  );
   return turnContextSchema.parse({
     version: TURN_CONTEXT_VERSION,
     botId: input.botId,
@@ -329,26 +370,102 @@ export function buildTurnContext(input: BuildTurnContextInput): TurnContext {
         !input.context.isGroup || input.context.isBotMentioned || input.context.isReplyToBot,
       isGroupAdmin: input.context.isGroupAdmin,
     },
-    originalText: (input.originalText ?? input.message.messageText).slice(0, 16_000),
-    transcript: transcriptFrom(input.message.messageText, input.transcribed),
-    attachmentRefs: attachments,
+    originalText,
+    textSegments: [
+      ...(originalText
+        ? [
+            {
+              source: 'current',
+              use: 'instruction',
+              text: originalText,
+              telegramId: input.person.telegramId,
+              messageId,
+              threadId: input.context.threadId,
+            },
+          ]
+        : []),
+      ...(input.context.repliedToText?.trim()
+        ? [
+            {
+              source: 'reply',
+              use: 'context_only',
+              text: input.context.repliedToText.slice(0, 16000),
+              telegramId: input.context.repliedToTelegramId,
+              messageId: input.context.repliedToMessageId,
+              threadId: input.context.threadId,
+            },
+          ]
+        : []),
+    ],
+    speechSegments,
+    transcript:
+      speechSegments
+        .filter((s) => s.source === 'current')
+        .map((s) => s.text)
+        .join('\n')
+        .slice(0, 16_000) || null,
+    attachmentRefs: attachments.slice(0, 20),
     replyRefs: replies,
-    referents: dedupeReferents([...replies, ...attachments, ...mentions, ...workReferents]),
+    referents: dedupeReferents([...replies, ...attachments, ...mentions, ...workReferents]).slice(
+      0,
+      40,
+    ),
     visibleWork: input.visibleWork ?? [],
     capabilitySnapshot: input.capabilitySnapshot,
     createdAt: (input.now ?? new Date()).toISOString(),
   });
 }
 
-function transcriptFrom(messageText: string, transcribed: TranscribedMessage): string | null {
-  if (transcribed.voiceDescription?.trim())
-    return transcribed.voiceDescription.trim().slice(0, 16_000);
-  const matches = [
-    ...messageText.matchAll(/\[(?:CURRENT|REPLIED) [^\]]+ TRANSCRIPT\]:\s*([^\n]+)/giu),
-  ]
-    .map((match) => match[1]?.trim())
-    .filter((value): value is string => Boolean(value));
-  return matches.length > 0 ? matches.join('\n').slice(0, 16_000) : null;
+export function speechForTurn(
+  input: Pick<BuildTurnContextInput, 'message' | 'transcribed' | 'person' | 'context'>,
+) {
+  const { message, context, person, transcribed } = input;
+  const segments =
+    message.speechSegments ??
+    message.speechResults?.flatMap((r) =>
+      r.status === 'ok'
+        ? r.segments.length
+          ? r.segments
+          : [{ source: r.source, text: r.text }]
+        : [],
+    ) ??
+    legacySpeech(message.messageText, transcribed.voiceDescription);
+  let remaining = 16_000;
+  return segments.slice(0, 512).flatMap((segment) => {
+    const current = segment.source === 'current';
+    const text = segment.text.trim().slice(0, remaining);
+    if (!text) return [];
+    remaining -= text.length;
+    return [
+      {
+        ...segment,
+        text,
+        speakerTelegramId: (current ? message.currentMediaForwarded : message.repliedMediaForwarded)
+          ? undefined
+          : current
+            ? person.telegramId
+            : context.repliedToTelegramId,
+        messageId: current ? context.messageId : context.repliedToMessageId,
+        threadId: context.threadId,
+        use: 'context_only' as const,
+      },
+    ];
+  });
+}
+
+function legacySpeech(text: string, voice?: string | null) {
+  const marker =
+    /(?:^|\n)\s*\[((?:CURRENT|REPLIED) [^\]\n]*TRANSCRIPT[^\]\n]*|transcript of the replied audio\/video|media context)\]:\s*/giu;
+  const matches = [...text.matchAll(marker)];
+  const result = matches.flatMap((m, i) => {
+    if (m[1]?.toLowerCase() === 'media context') return [];
+    const source = /^current/i.test(m[1]!) ? ('current' as const) : ('reply' as const);
+    return [
+      { source, text: text.slice((m.index ?? 0) + m[0].length, matches[i + 1]?.index).trim() },
+    ];
+  });
+  // A v1 voiceDescription may have been derived from a quoted transcript. Never promote it.
+  return matches.length || !voice ? result : [{ source: 'current' as const, text: voice }];
 }
 
 export function turnUnderstandingFromCortex(
@@ -448,6 +565,7 @@ export function requestedActionsFromUnderstanding(understanding: TurnUnderstandi
   reason: string;
   operationRequest: OperationRequest;
 }> {
+  if (understanding.missingSlots.length) return [];
   return operationRequestsFromUnderstanding(understanding).map((operation) => ({
     tool: operation.capabilityId,
     ...(operation.input.query ? { query: operation.input.query } : {}),
@@ -480,9 +598,13 @@ function assembleUnderstanding(input: AssembleInput): TurnUnderstanding {
     operationIds: [operation.id],
   }));
   const operationReferents = input.operations.flatMap((operation) => operation.referentIds);
-  const visibleWorkReferents = input.context.referents
-    .filter((referent) => referent.provenance === 'visible_work')
-    .map((referent) => referent.id);
+  const receipt = input.context.replyRefs[0]?.messageId;
+  const matches = input.context.visibleWork.filter((work) =>
+    receipt !== undefined
+      ? work.messageIds?.includes(receipt)
+      : input.context.originalText.split(/\s+/u).includes(work.id),
+  );
+  const visibleWorkReferents = matches.length === 1 ? [`work:${matches[0]!.id}`] : [];
   const objectiveIds = objectives.map((objective) => objective.id);
   const explicit = [...new Set(input.explicitInteractions)];
   const hasControl = explicit.some((kind) =>
@@ -572,12 +694,14 @@ function operationFromCall(
   const operation =
     manifest.operations.find((candidate) => candidate.id === operationId) ?? manifest.operations[0];
   if (!operation) throw new Error(`Capability ${capabilityId} has no operations`);
+  const compact = boundedQuery(query ?? '');
   return proposedOperationSchema.parse({
     id: `operation:${index + 1}:${capabilityId}:${operationId}`,
     capabilityId,
     operationId,
-    input: { ...(query?.trim() ? { query: query.trim() } : {}), args },
-    purpose: reason.trim() || operation.description,
+    input: { ...(compact.text ? { query: compact.text } : {}), args },
+    ...(compact.needsClarification ? { needsShortQuery: true } : {}),
+    purpose: (reason.trim() || operation.description).slice(0, 500),
     expectedOutputs: [...manifest.outputKinds],
     effect: operation.effect,
     referentIds: relevantReferentIds(capabilityId, context),
@@ -629,6 +753,16 @@ function missingSlotsFor(
 ): TurnUnderstanding['missingSlots'] {
   const missing: TurnUnderstanding['missingSlots'] = [];
   for (const operation of operations) {
+    if (operation.needsShortQuery) {
+      missing.push(
+        slot(
+          'short_query',
+          'Puoi indicarmi in breve cosa cercare, mantenendo i link e i vincoli essenziali?',
+          operation.id,
+        ),
+      );
+      continue;
+    }
     if (operation.capabilityId === 'workflow' && operation.input.args['intent'] === 'create') {
       const delay = Number(operation.input.args['delayMinutes']);
       const at = operation.input.args['runAt'];

@@ -434,6 +434,7 @@ describe('per-turn LLM metering', () => {
       }),
     );
     const provider = createMiningLLMProvider({
+      foregroundQuietMs: 0,
       baseUrl: 'http://miner.test/v1',
       apiKey: undefined,
       model: 'gemma-4-31b-it',
@@ -466,6 +467,7 @@ describe('per-turn LLM metering', () => {
     const fetchMock = vi.fn();
     vi.stubGlobal('fetch', fetchMock);
     const provider = createMiningLLMProvider({
+      foregroundQuietMs: 0,
       baseUrl: 'http://miner.test/v1',
       apiKey: undefined,
       model: 'gemma-4-31b-it',
@@ -501,6 +503,7 @@ describe('per-turn LLM metering', () => {
       }),
     );
     const provider = createMiningLLMProvider({
+      foregroundQuietMs: 0,
       baseUrl: 'http://miner.test/v1',
       apiKey: undefined,
       model: 'gemma-4-31b-it',
@@ -550,6 +553,7 @@ describe('per-turn LLM metering', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
     const provider = createMiningLLMProvider({
+      foregroundQuietMs: 0,
       baseUrl: 'http://miner.test/v1',
       apiKey: undefined,
       model: 'gemma-4-31b-it',
@@ -594,6 +598,7 @@ describe('per-turn LLM metering', () => {
       }),
     );
     const provider = createMiningLLMProvider({
+      foregroundQuietMs: 0,
       baseUrl: 'http://miner.test/v1',
       apiKey: undefined,
       model: 'gemma-4-31b-it',
@@ -621,6 +626,7 @@ describe('per-turn LLM metering', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
     const provider = createMiningLLMProvider({
+      foregroundQuietMs: 0,
       baseUrl: 'http://miner.test/v1',
       apiKey: undefined,
       model: 'gemma-4-31b-it',
@@ -795,14 +801,20 @@ describe('per-turn LLM metering', () => {
     ]);
 
     // 2. Inside 60s cooldown, next call goes straight to healthy fallback without retrying failed primary
-    await expect(provider.embed!(['secondo'])).resolves.toEqual([vec]);
+    await expect(provider.embedBatch!(['secondo'])).resolves.toEqual({
+      vectors: [vec],
+      space: { model: 'gemini-embedding-001', version: '1', dim: 3072 },
+    });
     expect(calls).toHaveLength(3);
     expect(calls[2]?.model).toBe('gemini-embedding-001');
 
     // 3. After cooldown expires and primary recovers, it switches back to gemini-embedding-2
     primaryHealthy = true;
     await vi.advanceTimersByTimeAsync(61_000);
-    await expect(provider.embed!(['terzo'])).resolves.toEqual([vec]);
+    await expect(provider.embedBatch!(['terzo'])).resolves.toEqual({
+      vectors: [vec],
+      space: { model: 'gemini-embedding-2', version: '1', dim: 3072 },
+    });
     expect(calls).toHaveLength(4);
     expect(calls[3]?.model).toBe('gemini-embedding-2');
   });

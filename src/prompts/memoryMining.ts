@@ -1,3 +1,4 @@
+import { authoredText } from '../utils/authoredText.js';
 import type { StoredMessage } from '../storage/repositories/messages.js';
 import type { MemoryItem } from '../memory/types.js';
 import {
@@ -46,13 +47,7 @@ function normalizedTerms(text: string): Set<string> {
 function authoredMiningText(raw: string | null | undefined): string {
   const text = raw ?? '';
   if (!text) return '';
-  const markers = ['[transcript of the replied audio/video]:', '[media context]:'];
-  let cut = text.length;
-  for (const marker of markers) {
-    const index = text.indexOf(marker);
-    if (index >= 0) cut = Math.min(cut, index);
-  }
-  return text.slice(0, cut).trim();
+  return authoredText(text);
 }
 
 function memoryLine(memory: MemoryItem): string {

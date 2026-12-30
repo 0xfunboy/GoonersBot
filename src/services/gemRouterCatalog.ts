@@ -70,6 +70,10 @@ export class GemRouterCatalogClient {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
+  get ageSeconds(): number | undefined {
+    return this.cache ? Math.max(0, Math.floor((Date.now() - this.cache.at) / 1000)) : undefined;
+  }
+
   get enabled(): boolean {
     return Boolean(this.baseUrl && this.apiKey);
   }

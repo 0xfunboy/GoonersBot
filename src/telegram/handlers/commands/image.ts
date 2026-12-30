@@ -37,6 +37,7 @@ export const imageCommand: CommandSpec = {
       person.userHandle,
       api,
       context.messageId,
+      context.threadId ?? null,
     );
   },
 };
@@ -64,6 +65,7 @@ export const drawCommand: CommandSpec = {
       person.userHandle,
       api,
       context.messageId,
+      context.threadId ?? null,
     );
   },
 };
@@ -76,6 +78,7 @@ async function generate(
   creatorHandle?: string,
   api?: import('grammy').Api,
   messageId?: number,
+  topicId: number | null = null,
 ): Promise<CommandResponse> {
   let requestedModel: string | undefined;
   const filteredArgs: string[] = [];
@@ -121,7 +124,7 @@ async function generate(
       maxMembers: 10,
       maxJokes: 2,
     }),
-    services.conversation.getRecent(chatId),
+    services.conversation.getRecent(chatId, undefined, topicId),
   ]);
   const socialContext = renderSocialContext(social);
 

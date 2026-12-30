@@ -1,3 +1,4 @@
+import { currentGroupPlan } from './requestContext.js';
 import type {
   AutoEngageScore,
   ChatRequest,
@@ -62,9 +63,13 @@ export class InteractiveLLMProvider implements LLMProvider {
   visionCompletion?: (req: VisionRequest) => Promise<ChatResult>;
   transcribeAudio?: (req: TranscribeRequest) => Promise<string>;
   generateImage?: (req: ImageRequest) => Promise<ImageResult>;
+  embedBatch?: (texts: string[]) => Promise<import('../../rag/types.js').EmbeddingBatch>;
   embed?: (texts: string[]) => Promise<number[][]>;
 
-  constructor(private readonly delegate: LLMProvider) {
+  constructor(
+    private readonly delegate: LLMProvider,
+    private readonly freeModel?: string,
+  ) {
     this.name = delegate.name;
     this.capabilities = delegate.capabilities;
     if (delegate.visionCompletion) {
@@ -76,25 +81,35 @@ export class InteractiveLLMProvider implements LLMProvider {
     if (delegate.generateImage) {
       this.generateImage = (req) => interactive(() => delegate.generateImage!(req));
     }
+    if (delegate.embedBatch)
+      this.embedBatch = (texts) => interactive(() => delegate.embedBatch!(texts));
     if (delegate.embed) this.embed = (texts) => interactive(() => delegate.embed!(texts));
   }
 
+  // Apply the plan before selecting a circuit, including calls without an explicit model.
+  // Provider-owned free fallbacks receive their own model once the primary route fails.
+  private forPlan<T extends { model?: string }>(request: T): T {
+    return currentGroupPlan() === 'free' && this.freeModel
+      ? { ...request, model: this.freeModel }
+      : request;
+  }
+
   chatCompletion(req: ChatRequest): Promise<ChatResult> {
-    return interactive(() => this.delegate.chatCompletion(req));
+    return interactive(() => this.delegate.chatCompletion(this.forPlan(req)));
   }
 
   scoreAutoEngage(req: ScoreAutoEngageRequest): Promise<AutoEngageScore> {
-    return interactive(() => this.delegate.scoreAutoEngage(req));
+    return interactive(() => this.delegate.scoreAutoEngage(this.forPlan(req)));
   }
 
   jsonCompletion<T>(req: JsonRequest<T>): Promise<T | null> {
-    return interactive(() => this.delegate.jsonCompletion(req));
+    return interactive(() => this.delegate.jsonCompletion(this.forPlan(req)));
   }
 
   async *streamChatCompletion(req: ChatRequest): AsyncGenerator<string, ChatResult, void> {
     const finish = beginInteractive();
     try {
-      return yield* this.delegate.streamChatCompletion(req);
+      return yield* this.delegate.streamChatCompletion(this.forPlan(req));
     } finally {
       finish();
     }

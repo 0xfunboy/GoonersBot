@@ -240,7 +240,7 @@ describe('learn job notifications', () => {
 
   it('announces a finished job so nobody has to poll', async () => {
     const { storage } = fakeStorage();
-    const notify = vi.fn(async () => true);
+    const notify = vi.fn(async (_event: { nextCommand?: string | undefined }) => true);
     const result = await runLearnNotifyJob(
       { enabled: true, listTerminal: async () => [job()] },
       storage,
@@ -252,7 +252,7 @@ describe('learn job notifications', () => {
 
   it('does not announce the same outcome twice', async () => {
     const { storage } = fakeStorage(false);
-    const notify = vi.fn(async () => true);
+    const notify = vi.fn(async (_event: { nextCommand?: string | undefined }) => true);
     const result = await runLearnNotifyJob(
       { enabled: true, listTerminal: async () => [job()] },
       storage,

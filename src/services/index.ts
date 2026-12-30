@@ -1,3 +1,4 @@
+import { actorKey } from '../utils/handles.js';
 import type { AppConfig } from '../config/index.js';
 import { Localizer } from '../config/index.js';
 import type { Api } from 'grammy';
@@ -81,14 +82,13 @@ import {
   type RuntimeCapabilitySnapshotItem,
 } from '../companion/capabilities/catalog.js';
 import { ExistingVisibleWorkReader } from '../companion/context/visibleWork.js';
-import { CompanionWorkService } from './companionWork.js';
-import { deliverCompanionLink } from './companionLinkTransport.js';
+import type { CompanionWorkService } from './companionWork.js';
+import { createWorkflows, createCompanionWork } from './backgroundWork.js';
 import {
   IntegrationService,
   TelegramConnector,
   parseTelegramRecipient,
 } from '../integrations/index.js';
-import { CompanionArtifactStore } from '../companion/artifacts/store.js';
 import type { ReminderService } from '../companion/workflows/index.js';
 import { EmailService } from './email.js';
 
@@ -253,22 +253,44 @@ export class Services {
       apiKey: config.llm.apiKey,
     });
     this.systemInfo = new SystemInfoService(config, this.quota, undefined, this.modelCatalog);
-    this.email = new EmailService(config.email, storage.emails, storage.users);
+
     this.linkMedia = new LinkMediaService(config.linkMedia, storage, this.media, this.quota);
     this.permissions = new PermissionService(
       storage,
       env.ALLOWED_HANDLES,
       env.ADMIN_HANDLES,
       env.CAPABILITY_LOCAL_DEVELOPMENT_ADMIN_IDS,
+      env.ADMIN_TELEGRAM_IDS,
+      env.ALLOWED_TELEGRAM_IDS,
     );
     this.access = new AccessService(
       env.APPROVED_STORE_PATH,
       env.APPROVED_CHATS,
       env.APPROVED_USERS,
     );
+    this.email = new EmailService(config.email, storage.emails, storage.users, {
+      authorized: async (telegramId) => {
+        const person = { telegramId, userHandle: '' };
+        const context = {
+          chatId: telegramId,
+          isGroup: false,
+          isBotMentioned: false,
+          isGroupAdmin: false,
+          isReplyToBot: false,
+        };
+        return (
+          this.access.isApproved(person, context, this.permissions.isBotAdminPerson(person)) &&
+          this.permissions.isAllowed(person) &&
+          !(await this.permissions.isBanned(person)) &&
+          (await storage.terms.hasAccepted(telegramId)) &&
+          !(await storage.terms.withoutHistory(telegramId, telegramId, null))
+        );
+      },
+    });
     this.terms = new TermsService(storage, async (actorId) => {
       await this.companionWork.eraseActor(actorId);
       await this.workflows?.revokeActor(actorId);
+      await this.storage.emails.revokeDrafts(actorId);
       await this.integrations?.eraseOwner(actorId);
     });
     this.bans = new BanService(storage, env.DEFAULT_BAN_SECONDS);
@@ -463,57 +485,7 @@ export class Services {
       storage,
     );
     if (env.COMPANION_TASKS_ENABLED) {
-      this.workflows = storage.createReminderService({
-        observe: async (workflow, signal) => {
-          const urls = workflow.sourceUrls ?? [];
-          if (!urls.length) throw new Error('No public sources configured');
-          const pages = await pageScanner.scan(urls, signal);
-          if (pages.length !== urls.length)
-            throw new Error('Not all monitored sources could be read; baseline unchanged');
-          return {
-            sources: pages.map((page) => ({
-              url: page.requestedUrl ?? page.url,
-              title: page.title,
-              text: page.text,
-            })),
-          };
-        },
-        authorize: async (scope) => {
-          const user = await storage.users.getByTelegramId(scope.actorTelegramId);
-          if (
-            !user ||
-            !(await this.terms.hasAccepted(user.handle)) ||
-            !(await this.conversation.isStarted(scope.chatId))
-          )
-            return false;
-          const person = { telegramId: scope.actorTelegramId, userHandle: user.handle };
-          const context = {
-            chatId: scope.chatId,
-            isGroup: scope.chatId < 0,
-            isBotMentioned: true,
-            isGroupAdmin: false,
-            isReplyToBot: false,
-          };
-          return (
-            this.access.isApproved(person, context, this.permissions.isBotAdminPerson(person)) &&
-            (await this.permissions.checkAll(['allowed_user', 'not_banned'], person, context))
-          );
-        },
-        send: async (reminder, signal) => {
-          if (!this.companionApi) throw new Error('Telegram transport unavailable');
-          const sent = await this.companionApi.sendMessage(
-            reminder.scope.chatId,
-            reminder.text,
-            {
-              ...(reminder.scope.threadId !== undefined
-                ? { message_thread_id: reminder.scope.threadId }
-                : {}),
-            },
-            signal as Parameters<Api['sendMessage']>[3],
-          );
-          return { messageId: sent.message_id };
-        },
-      });
+      this.workflows = createWorkflows(this, pageScanner, () => this.companionApi);
     }
     this.agentRuntime = new AgentRuntime({
       config,
@@ -539,91 +511,7 @@ export class Services {
       systemInfo: this.systemInfo,
       ...(this.workflows ? { workflows: this.workflows } : {}),
     });
-    this.companionWork = new CompanionWorkService({
-      repository: storage.companionTasks,
-      runtime: this.agentRuntime,
-      artifacts: new CompanionArtifactStore(env.COMPANION_ARTIFACTS_PATH),
-      enabled: env.COMPANION_TASKS_ENABLED,
-      concurrency: env.COMPANION_TASK_CONCURRENCY,
-      extractDocuments: async (files) =>
-        this.documents.formatForPrompt(await this.documents.extractAll(files)),
-      deliverLink: async (input, url, task, authorize) => {
-        if (!this.companionApi) throw new Error('Telegram transport unavailable');
-        return deliverCompanionLink(this.companionApi, this.linkMedia, input, url, task, authorize);
-      },
-      authorize: async (input) => {
-        const current = await storage.users.getByTelegramId(input.person.telegramId);
-        const person = { ...input.person, userHandle: current?.handle ?? input.person.userHandle };
-        return Boolean(
-          (!input.quotaBypass || this.bypassesGroupPlan(person, input.context)) &&
-          (await this.terms.hasAccepted(person.userHandle)) &&
-          (await this.permissions.checkAll(
-            ['allowed_user', 'not_banned'],
-            person,
-            input.context,
-          )) &&
-          (await this.conversation.isStarted(input.context.chatId)) &&
-          this.access.isApproved(person, input.context, this.permissions.isBotAdminPerson(person)),
-        );
-      },
-      recordUsage: async (input, usage, media) => {
-        await this.usage.record({
-          handle: input.person.userHandle,
-          chatId: input.context.chatId,
-          provider: llm.name,
-          model: input.model ?? config.brain.replyModel ?? null,
-          inputTokens: usage.inputTokens,
-          outputTokens: usage.outputTokens,
-          estimatedTokens: usage.estimated ? usage.inputTokens + usage.outputTokens : 0,
-          imageCalls: media?.imageCalls ?? 0,
-          visionCalls: media?.visionCalls ?? 0,
-          transcriptionCalls: 0,
-          points: usage.inputTokens + usage.outputTokens + (media?.imageCalls ?? 0) * 100,
-          costEstimate: 0,
-        });
-        if (!input.quotaBypass)
-          await this.quota.recordLlmTokens(
-            input.context.chatId,
-            usage.inputTokens + usage.outputTokens,
-          );
-      },
-      remember: async (input, text, messageIds, work) => {
-        await this.conversation.addBotMessage(
-          input.context.chatId,
-          {
-            messageText: text,
-            timestamp: new Date(),
-            imageDescription: null,
-            voiceDescription: null,
-          },
-          {
-            telegramTopicId: input.context.threadId ?? null,
-            ...(messageIds[0] ? { messageId: messageIds[0] } : {}),
-            ...(input.context.messageId ? { repliedToMessageId: input.context.messageId } : {}),
-          },
-        );
-        if (work && text.trim())
-          await storage.companionMemory.execute(
-            {
-              ownerTelegramId: input.person.telegramId,
-              chatId: input.context.chatId,
-              telegramTopicId: input.context.threadId ?? null,
-            },
-            {
-              operation: 'remember',
-              kind: 'operational',
-              text: `${input.request.slice(0, 500)}\nEsito operativo (non biografia): ${text.slice(0, 1800)}`,
-            },
-            {
-              source: 'task',
-              taskId: work.taskId,
-              artifactIds: work.artifactIds,
-              requestKey: `task:${work.taskId}`,
-              sourceAt: input.requestTime ? new Date(input.requestTime) : new Date(),
-            },
-          );
-      },
-    });
+    this.companionWork = createCompanionWork(this, () => this.companionApi);
     const legacyWork = new ExistingVisibleWorkReader(storage, this.localDevelopment);
     this.reply = new ReplyService(
       llm,
@@ -656,8 +544,8 @@ export class Services {
       this.standing,
       this.selfKnowledge,
       {
-        control: (understanding, person, context, language) =>
-          legacyWork.control(understanding, person, context, language),
+        control: (understanding, person, context, language, target) =>
+          legacyWork.control(understanding, person, context, language, target),
         listVisible: async (query) => {
           const [legacy, companion] = await Promise.all([
             legacyWork.listVisible(query),
@@ -690,12 +578,24 @@ export class Services {
     // The adapter calls this method before the terms gate so it can render /tos in a fresh chat.
     // Do not create personal rows or recreate a declined user's erased social profile until the
     // person has explicitly accepted.
-    if (!(await this.terms.hasAccepted(person.userHandle))) return;
+    if (!(await this.terms.hasAccepted(person.userHandle, person.telegramId))) return;
+    context.withoutHistory = await this.storage.terms.withoutHistory(
+      person.telegramId,
+      context.chatId,
+      context.threadId ?? null,
+    );
+    if (context.withoutHistory) {
+      if (context.messageId)
+        await this.storage.memoryPrivacy.blockSources(context.chatId, [context.messageId]);
+      await this.usage.ensure(actorKey(person.telegramId), person.telegramId);
+      return;
+    }
+    // Reused usernames receive an isolated storage name before updating handle-keyed projections.
+    person.userHandle = await this.storage.users.upsertFromPerson(person);
     await Promise.all([
-      this.storage.users.upsertFromPerson(person),
       this.storage.chatMembers.touch(context.chatId, person),
       this.permissions.refreshBotAdminIdentity(person),
-      this.usage.ensure(person.userHandle),
+      this.usage.ensure(actorKey(person.telegramId), person.telegramId),
       this.social.recordPresence({
         chatId: context.chatId,
         handle: person.userHandle,
@@ -750,6 +650,7 @@ export class Services {
       music: ready(this.music.enabled, 'music provider disabled'),
       link_media: ready(this.config.linkMedia.enabled, 'link-media disabled'),
       translate: ready(this.llm.capabilities.chat, 'chat model unavailable'),
+      transcribe: ready(this.stt.enabled, 'local speech recognition unavailable'),
       tts: ready(this.tts.enabled, 'TTS provider disabled'),
       capability_forge: ready(this.capabilities.enabled, 'Capability Forge disabled'),
     };
@@ -783,7 +684,7 @@ export class Services {
       adapters: [new TelegramConnector(api)],
       authorize: async (owner, request) => {
         const user = await this.storage.users.getByTelegramId(owner);
-        if (!user || !(await this.terms.hasAccepted(user.handle))) return false;
+        if (!user || !(await this.terms.hasAccepted(user.handle, user.telegramId))) return false;
         const target = parseTelegramRecipient(request.recipient);
         const person: Person = {
           telegramId: owner,

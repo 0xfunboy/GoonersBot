@@ -47,6 +47,7 @@ interface Decimal {
 interface Dataset {
   columns: string[];
   rows: unknown[][];
+  decimalCommaColumns?: Set<number>;
 }
 
 /** Deterministic bounded data work: no generated code, expression evaluation, filesystem or network. */
@@ -63,7 +64,9 @@ export function analyzeData(input: DataAnalysisInput): DataAnalysisResult {
   const selected = input.numericColumn
     ? [columnIndex(data, input.numericColumn)]
     : data.columns.flatMap((_, index) =>
-        data.rows.some((row) => decimal(row[index]) !== null) ? [index] : [],
+        data.rows.some((row) => decimal(row[index], data.decimalCommaColumns?.has(index)) !== null)
+          ? [index]
+          : [],
       );
   let metrics: DataMetric[];
   if (input.operation === 'group_by') {
@@ -79,14 +82,30 @@ export function analyzeData(input: DataAnalysisInput): DataAnalysisResult {
       groups.set(key, group);
     }
     metrics = [...groups].map(([group, rows]) => ({
-      ...calculateMetric(data.columns[selected[0]!]!, selected[0]!, rows),
+      ...calculateMetric(
+        data.columns[selected[0]!]!,
+        selected[0]!,
+        rows,
+        data.decimalCommaColumns?.has(selected[0]!),
+      ),
       group,
     }));
   } else {
-    metrics = selected.map((index) => calculateMetric(data.columns[index]!, index, data.rows));
+    metrics = selected.map((index) =>
+      calculateMetric(data.columns[index]!, index, data.rows, data.decimalCommaColumns?.has(index)),
+    );
   }
-  const rounding =
-    'Sums/min/max use exact decimal arithmetic. Means are rounded half away from zero to at most 12 decimal places. Numeric syntax uses a decimal point and optional exponent (absolute exponent <=100, <=128 digits); other non-empty values are counted as invalid. Empty/null cells are missing. JSON numeric tokens retain their original decimal precision.';
+  const rounding = [
+    'Sums/min/max use exact decimal arithmetic. Means are rounded half away from zero to at most 12 decimal places.',
+    data.decimalCommaColumns?.size
+      ? 'Italian decimal comma and optional grouped thousands apply to columns ' +
+        [...data.decimalCommaColumns]
+          .map((index) => JSON.stringify(data.columns[index]))
+          .join(', ') +
+        '. Other columns and output use decimal points.'
+      : 'Numeric syntax uses a decimal point.',
+    'Optional exponent (absolute exponent <=100, <=128 digits). Other non-empty values are counted as invalid. Empty/null cells are missing. JSON numeric tokens retain their original decimal precision.',
+  ].join(' ');
   const descriptions = metrics
     .slice(0, 12)
     .map(
@@ -133,7 +152,30 @@ export function unwrapDataDocument(raw: string): string {
   return block[2]!;
 }
 
+/** Infer the delimiter from the header only. Quoted labels can themselves contain commas. */
+function csvDelimiter(text: string): ',' | ';' | '\t' | undefined {
+  const found = new Set<',' | ';' | '\t'>();
+  let quoted = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (ch === '"') {
+      if (quoted && text[i + 1] === '"') i++;
+      else quoted = !quoted;
+    } else if (!quoted) {
+      if (ch === '\r' || ch === '\n') break;
+      if (ch === ',' || ch === ';' || ch === '\t') found.add(ch);
+    }
+  }
+  if (found.size > 1)
+    throw new DataAnalysisError(
+      'Ambiguous CSV separators. Quote the column labels or use a single delimiter.',
+    );
+  return [...found][0];
+}
+
+const IT_DECIMAL = /^[+-]?(?:\d+|\d{1,3}(?:\.\d{3})+)?,\d+(?:[eE][+-]?\d+)?$/;
 function parseCsv(text: string): Dataset {
+  const delimiter = csvDelimiter(text);
   const records: string[][] = [];
   let row: string[] = [];
   let field = '';
@@ -172,13 +214,13 @@ function parseCsv(text: string): Dataset {
       } else field += char;
       continue;
     }
-    if (afterQuote && char !== ',' && char !== '\n' && char !== '\r')
+    if (afterQuote && char !== delimiter && char !== '\n' && char !== '\r')
       throw new DataAnalysisError('Unexpected text after a quoted CSV field.');
     if (char === '"') {
       if (field) throw new DataAnalysisError('Unexpected quote in an unquoted CSV field.');
       quoted = true;
       rowStarted = true;
-    } else if (char === ',') {
+    } else if (char === delimiter) {
       addField();
       rowStarted = true;
     } else if (char === '\n' || char === '\r') {
@@ -195,7 +237,26 @@ function parseCsv(text: string): Dataset {
   validateColumns(columns);
   if (records.some((record) => record.length !== columns.length))
     throw new DataAnalysisError('CSV rows must have the same number of cells as the header.');
-  return { columns, rows: records };
+  if (
+    !delimiter &&
+    records.some((record) => record[0]?.includes(',') && !IT_DECIMAL.test(record[0].trim()))
+  )
+    throw new DataAnalysisError('CSV rows must have the same number of cells as the header.');
+  const decimalCommaColumns = new Set<number>();
+  for (let i = 0; i < columns.length; i++) {
+    if (
+      records.some((record) => {
+        const cell = record[i]!.trim();
+        // In comma-separated exports, "1,234" alone could also be a grouped integer.
+        return (
+          IT_DECIMAL.test(cell) &&
+          (delimiter === ';' || delimiter === '\t' || !/^[+-]?\d{1,3},\d{3}$/.test(cell))
+        );
+      })
+    )
+      decimalCommaColumns.add(i);
+  }
+  return { columns, rows: records, decimalCommaColumns };
 }
 
 function parseJson(text: string): Dataset {
@@ -261,10 +322,15 @@ function isMissing(value: unknown): boolean {
   return value === null || value === undefined || (typeof value === 'string' && !value.trim());
 }
 
-function decimal(value: unknown): Decimal | null {
+function decimal(value: unknown, decimalComma = false): Decimal | null {
   if (typeof value !== 'string' && typeof value !== 'number') return null;
-  const raw = String(value).trim();
+  let raw = String(value).trim();
   if (raw.length > 150) return null;
+  if (decimalComma) {
+    if (!IT_DECIMAL.test(raw) && !/^[+-]?(?:\d+|\d{1,3}(?:\.\d{3})+)(?:[eE][+-]?\d+)?$/.test(raw))
+      return null;
+    raw = raw.replaceAll('.', '').replace(',', '.');
+  }
   const match = /^([+-]?)(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/.exec(raw);
   if (!match) return null;
   const fraction = match[3] ?? match[4] ?? '';
@@ -279,7 +345,12 @@ function decimal(value: unknown): Decimal | null {
     : { coefficient, scale };
 }
 
-function calculateMetric(column: string, index: number, rows: unknown[][]): DataMetric {
+function calculateMetric(
+  column: string,
+  index: number,
+  rows: unknown[][],
+  decimalComma = false,
+): DataMetric {
   const values: Decimal[] = [];
   let missing = 0;
   let invalid = 0;
@@ -288,7 +359,7 @@ function calculateMetric(column: string, index: number, rows: unknown[][]): Data
       missing += 1;
       continue;
     }
-    const value = decimal(row[index]);
+    const value = decimal(row[index], decimalComma);
     if (value) values.push(value);
     else invalid += 1;
   }

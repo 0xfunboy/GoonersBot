@@ -63,9 +63,9 @@ export const COMMAND_HELP: Readonly<Record<string, CommandHelpDefinition>> = {
   mode: {
     category: 'chat',
     usage: l(
-      '/mode [info|list|edit ...]',
-      '/mode [info|list|edit ...]',
-      '/mode [info|list|edit ...]',
+      '/mode [info|list|preview|undo|length|edit ...]',
+      '/mode [info|list|preview|undo|length|edit ...]',
+      '/mode [info|list|preview|undo|length|edit ...]',
     ),
     description: l(
       'Apre la tastiera delle modalità (admin) oppure mostra e modifica le istruzioni: /mode info [nome], /mode list, /mode edit <nome> | <istruzioni> (admin).',
@@ -122,13 +122,26 @@ export const COMMAND_HELP: Readonly<Record<string, CommandHelpDefinition>> = {
       'Inserta lore persistente manualmente. Con @usuario se asocia a esa persona; sin usuario se guarda como lore del grupo.',
     ),
   },
+  sessione: {
+    category: 'memory',
+    usage: l(
+      '/sessione [privata|normale|stato]',
+      '/session [private|normal|status]',
+      '/session [private|normal|status]',
+    ),
+    description: l(
+      'Attiva la modalità senza storico per te in questo topic. Solo testo diretto, nessuna memoria o strumento. Il messaggio passa al modello. Restano preferenza, ricevute tecniche e consumi.',
+      'Turn off history for yourself in this topic. Direct text only, without memory or tools. The model receives your message. Settings, delivery receipts and usage counts remain.',
+      'Desactiva el historial solo para ti en este tema. El modelo recibe el texto directo sin memoria ni herramientas. Se conservan ajustes, recibos técnicos y consumo.',
+    ),
+  },
   facts: {
     category: 'memory',
-    usage: l('/facts [@utente]', '/facts [@user]', '/facts [@usuario]'),
+    usage: l('/facts [@utente] [pagina]', '/facts [@user] [page]', '/facts [@usuario] [página]'),
     description: l(
-      'Mostra la memoria persistente del soggetto. Senza argomento mostra la tua; leggere la memoria di un altro utente richiede admin.',
-      'Show durable memory for a subject. With no argument it shows yours; reading another user requires admin authority.',
-      'Muestra la memoria persistente del sujeto. Sin argumento muestra la tuya; leer la de otro usuario requiere permisos de admin.',
+      'Mostra data, fonte, durata e ID dei ricordi di questo topic. Solo gli amministratori possono consultare la lore di un altro utente.',
+      'Show date, source, retention and ID for memories in this topic. Only administrators can view another member’s lore.',
+      'Muestra fecha, origen, duración e ID de recuerdos en este tema. Solo los administradores pueden consultar datos de otro usuario.',
     ),
   },
   clearfacts: {
@@ -166,9 +179,9 @@ export const COMMAND_HELP: Readonly<Record<string, CommandHelpDefinition>> = {
       '/forget (en respuesta) | /forget <memoryId>',
     ),
     description: l(
-      'In reply dimentica la memoria derivata da quel messaggio; un utente può rimuovere la propria, un admin anche quella altrui. Gli admin possono anche passare un memoryId.',
-      'As a reply, forget memory mined from that message; users can remove their own, admins can remove others. Admins may also pass a memoryId directly.',
-      'Como respuesta, olvida la memoria extraída de ese mensaje; cada usuario puede borrar la suya y los admins la de otros. Los admins también pueden pasar un memoryId.',
+      'Rispondi a un messaggio per dimenticarne i ricordi o usa l’ID di /facts per cancellarne uno. Per i ricordi altrui serve un amministratore.',
+      'Reply to forget memories from a message or pass an ID from /facts to erase one memory. Removing another person’s lore requires an administrator.',
+      'Responde a un mensaje o indica un ID de /facts para borrar un recuerdo. Para datos de otros se requiere un administrador.',
     ),
   },
   conversationtracker: {
@@ -191,7 +204,11 @@ export const COMMAND_HELP: Readonly<Record<string, CommandHelpDefinition>> = {
   },
   autopost: {
     category: 'chat',
-    usage: l('/autopost', '/autopost', '/autopost'),
+    usage: l(
+      '/autopost [stato|orari|preferisci|escludi]',
+      '/autopost [stato|orari|preferisci|escludi]',
+      '/autopost [stato|orari|preferisci|escludi]',
+    ),
     description: l(
       'Attiva/disattiva i post autonomi periodici di news della chat (separato dalle immagini generate).',
       'Toggle scheduled autonomous news posts for the chat (separate from generated images).',
@@ -216,13 +233,48 @@ export const COMMAND_HELP: Readonly<Record<string, CommandHelpDefinition>> = {
       'Activa/desactiva la resubida automática de enlaces multimedia compatibles publicados en el chat. El archivo de anime usa una ruta separada.',
     ),
   },
+  pannello: {
+    category: 'chat',
+    usage: l('/pannello', '/panel', '/panel'),
+    description: l(
+      'Controlla voce, media, memoria, automazioni e quote del gruppo.',
+      'Check voice, media, memory, posting and group limits.',
+      'Consulta voz, multimedia, memoria, automatizaciones y límites del grupo.',
+    ),
+  },
+  agenda: {
+    category: 'chat',
+    usage: l(
+      '/agenda [vedi|ics|annulla]',
+      '/calendar [preview|ics|cancel]',
+      '/agenda [preview|ics|cancel]',
+    ),
+    description: l(
+      'In privato mostra i promemoria personali, esporta la prossima occorrenza in un file ICS o annulla.',
+      'In private chat, preview a reminder, export its next occurrence as ICS or cancel it.',
+      'En privado consulta un recordatorio, exporta la próxima fecha en ICS o cancélalo.',
+    ),
+  },
+  posta: {
+    category: 'media',
+    usage: l(
+      '/posta elenco|leggi|cerca|bozza|conferma|annulla',
+      '/mail elenco|leggi|cerca|bozza|conferma|annulla',
+      '/posta elenco|leggi|cerca|bozza|conferma|annulla',
+    ),
+    description: l(
+      'Leggi la posta o prepara una bozza privata. Conferma entro 10 minuti. Solo il titolare della casella.',
+      'Confirm or cancel a private draft within 10 minutes. Mailbox owner only.',
+      'Confirma o cancela un borrador privado en 10 minutos. Solo el titular del buzón.',
+    ),
+  },
   news: {
     category: 'media',
-    usage: l('/news', '/news', '/news'),
+    usage: l('/news [anteprima|novità]', '/news [preview|novita]', '/news [preview|novita]'),
     description: l(
-      'Forza subito un post su una notizia corrente presa dalle fonti RSS configurate, con il commento del bot e il link sorgente.',
-      'Force a current-news post now from configured RSS sources, with the bot’s take and source link.',
-      'Fuerza ahora una publicación sobre una noticia actual tomada de las fuentes RSS configuradas, con comentario del bot y enlace de origen.',
+      'Pubblica una notizia RSS con fonte. Anteprima lascia libero l’articolo. Novità riepiloga i post confermati nel topic.',
+      'Post a sourced RSS story, preview it or use novita for confirmed posts in this topic.',
+      'Publica una noticia RSS con fuente, previsualízala o usa novita para ver las noticias de este tema.',
     ),
   },
   genera: {
@@ -314,6 +366,41 @@ export const COMMAND_HELP: Readonly<Record<string, CommandHelpDefinition>> = {
       'Muestra los términos con botones para aceptar o revocar. Está disponible incluso antes de la aprobación; el mensaje caduca tras aproximadamente un minuto.',
     ),
   },
+  progetto: {
+    category: 'memory',
+    usage: l(
+      '/progetto [crea|rinomina|aggiungi|lista|cerca|rimuovi|elimina]',
+      '/project [new|rename|add|list|find|remove|delete]',
+      '/proyecto [crear|renombrar|añadir|lista|buscar|quitar|eliminar]',
+    ),
+    description: l(
+      'Un progetto personale per topic. Usa /progetto crea Titolo, poi rispondi a un messaggio tuo o del bot con /progetto aggiungi file 7g. Puoi scegliere messaggio, file, fonte, promemoria o risultato. Cerca per tipo, titolo o ID. Rimuovi con /progetto rimuovi ID. Salva solo i riferimenti.',
+      'One personal project per topic. Use /project new Title, then reply to your own message or the bot using /project add file 7d. Choose message, file, source, reminder or result. Search by type, title or ID. Use /project remove ID. Only references are stored.',
+      'Un proyecto personal por tema. Usa /proyecto crear Título y responde a un mensaje tuyo o del bot con /proyecto añadir archivo 7d. Puedes guardar referencias a mensajes, archivos, fuentes, recordatorios o resultados. Busca por tipo, título o ID. Usa /proyecto quitar ID.',
+    ),
+  },
+  lavori: {
+    category: 'chat',
+    usage: l('/lavori', '/tasks', '/lavori'),
+    description: l(
+      'Mostra gli ultimi otto lavori in background in questo topic. Apri i dettagli, metti in pausa, riprendi o annulla il lavoro selezionato.',
+      'Show your last eight background tasks in this topic. View details, pause, resume or cancel the selected task.',
+      'Muestra tus ocho tareas recientes en segundo plano en este tema. Consulta los detalles, pausa, reanuda o cancela la tarea seleccionada.',
+    ),
+  },
+  trascrivi: {
+    category: 'media',
+    usage: l(
+      '/trascrivi [it|en|es|auto] [txt|srt|vtt|mm:ss]',
+      '/transcribe [it|en|es|auto] [txt|srt|vtt|mm:ss]',
+      '/stt [it|en|es|auto] [txt|srt|vtt|mm:ss]',
+    ),
+    description: l(
+      'Rispondi a un vocale, audio o video fino a 20 MiB. Trascrizione locale con lingua e avviso di incertezza. I sottotitoli richiedono tempi reali. Solo in privato, /trascrivi remoto invia al fornitore esterno il tuo vocale originale.',
+      'Reply to a voice note, audio or video up to 20 MiB for a local transcript with language and uncertainty warnings. Subtitles require real timestamps. In private chat only, /transcribe remote sends your original voice note to the external provider.',
+      'Responde a un audio o vídeo de hasta 20 MiB para una transcripción local con idioma y avisos de incertidumbre. Los subtítulos requieren tiempos reales. Solo en privado, /stt remoto envía tu mensaje de voz original al proveedor externo.',
+    ),
+  },
   voice: {
     category: 'media',
     usage: l(
@@ -322,9 +409,9 @@ export const COMMAND_HELP: Readonly<Record<string, CommandHelpDefinition>> = {
       '/voice (en respuesta o solo)',
     ),
     description: l(
-      'Trasforma testo in nota vocale TTS: in reply usa quel messaggio; senza reply usa l’ultimo messaggio disponibile nella chat.',
-      'Turn text into a TTS voice note: as a reply it voices that message; alone it uses the latest available chat message.',
-      'Convierte texto en nota de voz TTS: como respuesta usa ese mensaje; solo usa el último mensaje disponible del chat.',
+      'Trasforma testo in nota vocale TTS: in reply usa quel messaggio; senza reply usa l’ultimo messaggio disponibile nel topic.',
+      'Turn text into a TTS voice note: as a reply it voices that message; alone it uses the latest available message in this topic.',
+      'Convierte texto en nota de voz TTS: como respuesta usa ese mensaje; solo usa el último mensaje disponible del tema.',
     ),
   },
   play: {
@@ -427,9 +514,9 @@ export const COMMAND_HELP: Readonly<Record<string, CommandHelpDefinition>> = {
       '/unadmin @usuario | respuesta + /unadmin',
     ),
     description: l(
-      'Bot-admin only. Revoca una grant runtime basata su Telegram ID. I root admin bootstrap definiti in ADMIN_HANDLES non sono revocabili da Telegram.',
-      'Bot-admin only. Revoke a runtime Telegram-ID grant. Bootstrap root admins from ADMIN_HANDLES cannot be revoked from Telegram.',
-      'Solo admin del bot. Revoca un permiso runtime basado en Telegram ID. Los root admins bootstrap de ADMIN_HANDLES no pueden revocarse desde Telegram.',
+      'Bot-admin only. Revoca una grant runtime basata su Telegram ID. I root admin bootstrap definiti in ADMIN_TELEGRAM_IDS non sono revocabili da Telegram.',
+      'Bot-admin only. Revoke a runtime Telegram-ID grant. Bootstrap root admins from ADMIN_TELEGRAM_IDS cannot be revoked from Telegram.',
+      'Solo admin del bot. Revoca un permiso runtime basado en Telegram ID. Los root admins bootstrap de ADMIN_TELEGRAM_IDS no pueden revocarse desde Telegram.',
     ),
   },
   admins: {
@@ -601,9 +688,9 @@ export const COMMAND_HELP: Readonly<Record<string, CommandHelpDefinition>> = {
       '/paroliere [letra|palabra|pista|top|stop]',
     ),
     description: l(
-      'Gioco del Paroliere con parole AI non ripetitive, indizi e classifica.',
-      'Paroliere word game with non-repeating AI words, hints and leaderboard.',
-      'Juego Paroliere con palabras IA sin repetir, pistas y ranking.',
+      'Gioco del Paroliere con parole AI non ripetitive, indizi e classifica. /p nuova --coop --auto · /p entra · /p esci · /p squadra.',
+      'Paroliere word game with non-repeating AI words, hints and leaderboard. /p nuova --coop --auto · /p entra · /p esci · /p squadra.',
+      'Juego Paroliere con palabras IA sin repetir, pistas y ranking. /p nuova --coop --auto · /p entra · /p esci · /p squadra.',
     ),
   },
   cruciverba: {
@@ -614,9 +701,9 @@ export const COMMAND_HELP: Readonly<Record<string, CommandHelpDefinition>> = {
       '/cruciverba [nueva tema|1O palabra|pista|top|stop]',
     ),
     description: l(
-      'Cruciverba AI con griglia JPG, definizioni O/V e classifica.',
-      'AI crossword with JPG grid, O/V clues and leaderboard.',
-      'Crucigrama IA con cuadrícula JPG, pistas O/V y ranking.',
+      'Cruciverba AI con griglia JPG, definizioni O/V e classifica. /c nuova --coop --auto · /c entra · /c esci · /c squadra.',
+      'AI crossword with JPG grid, O/V clues and leaderboard. /c nuova --coop --auto · /c entra · /c esci · /c squadra.',
+      'Crucigrama IA con cuadrícula JPG, pistas O/V y ranking. /c nuova --coop --auto · /c entra · /c esci · /c squadra.',
     ),
   },
   gif: {

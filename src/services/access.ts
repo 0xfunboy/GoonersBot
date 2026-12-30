@@ -12,7 +12,7 @@ interface ApprovedStore {
 
 /**
  * Approval gate. The model, media generation and link-media are available only to:
- *   - bot admins (ADMIN_HANDLES), checked by the caller and passed as `isAdmin`,
+ *   - bot admins (ADMIN_TELEGRAM_IDS), checked by the caller and passed as `isAdmin`,
  *   - approved user ids,
  *   - approved chat ids (communities).
  * Everyone else is limited to the basic commands. Approvals persist to a JSON file and are seeded

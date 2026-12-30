@@ -219,6 +219,7 @@ export const turnEvaluationSchema = z.object({
         'video_generation',
         'translation',
         'tts',
+        'transcribe',
         'document_create',
         'data_analysis',
         'workflow',

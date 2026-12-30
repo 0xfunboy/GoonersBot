@@ -195,3 +195,52 @@ export function decodeFileToWhisperWav(
     timeoutMs,
   );
 }
+
+/** One bounded PCM window. The extra sample disambiguates a full final window. */
+export async function speechPcmWindow(
+  bin: string,
+  input: string,
+  startMs: number,
+  windowMs: number,
+  timeoutMs: number,
+  signal: AbortSignal,
+  queued = false,
+): Promise<Buffer> {
+  const result = await runProcessChecked(
+    bin,
+    [
+      '-nostdin',
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-protocol_whitelist',
+      'file,pipe',
+      ...(startMs ? ['-ss', String(startMs / 1000)] : []),
+      '-i',
+      input,
+      '-vn',
+      '-sn',
+      '-dn',
+      '-t',
+      String((windowMs + 1) / 1000),
+      '-ar',
+      '16000',
+      '-ac',
+      '1',
+      '-c:a',
+      'pcm_s16le',
+      '-f',
+      's16le',
+      'pipe:1',
+    ],
+    {
+      timeoutMs,
+      signal,
+      collectStdout: true,
+      maxStdoutBytes: (windowMs + 100) * 32,
+      priority: queued ? 'background' : 'interactive',
+    },
+    'ffmpeg',
+  );
+  return result.stdout;
+}

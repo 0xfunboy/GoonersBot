@@ -119,3 +119,16 @@ describe('Telegram message replacement and tracking', () => {
     expect(onSentMessageIds).toHaveBeenCalledWith([99]);
   });
 });
+
+it('retains the previous board when the receipt write fails', async () => {
+  const deleteMessage = vi.fn();
+  const reply = vi.fn().mockResolvedValue({ message_id: 8 });
+  const ctx = { chat: { id: 123 }, message: { message_id: 7 }, api: { deleteMessage }, reply };
+  await sendResponse(ctx as never, {
+    text: 'board',
+    replaceMessageIds: [1],
+    onSentMessageIds: vi.fn().mockRejectedValue(new Error('conflict')),
+  });
+  expect(reply).toHaveBeenCalledOnce();
+  expect(deleteMessage).not.toHaveBeenCalled();
+});

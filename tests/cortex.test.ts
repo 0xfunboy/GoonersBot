@@ -40,6 +40,7 @@ const caps = {
   music: true,
   linkMedia: true,
   imageGeneration: true,
+  videoGeneration: true,
   translation: true,
   tts: true,
 };
@@ -598,7 +599,7 @@ describe('Cortex', () => {
   it('strips contradictory refusal from conversationalReply when deliverable toolCalls exist', () => {
     const refusalDecision: CortexDecision = {
       intents: ['make_image'],
-      toolCalls: [{ tool: 'image_gen', query: 'explicit scene' }],
+      toolCalls: [{ tool: 'image_gen', query: 'explicit scene', reason: 'image request' }],
       conversationalReply:
         "Non posso generare contenuti sessualmente espliciti o pornografici. Se desideri modificare o ricreare l'immagine con uno stile differente...",
       valueTarget: 'support',

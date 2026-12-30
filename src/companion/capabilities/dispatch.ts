@@ -111,14 +111,18 @@ export function compileOperationRequests(
       bind(previous.get('web_search'), 'evidence_url', 'args.url');
     }
     if (proposal.capabilityId === 'translate' && !proposal.input.args['sourceText']) {
-      bind(previous.get('document_read'), 'text', 'args.sourceText');
+      bind(previous.get('transcribe') ?? previous.get('document_read'), 'text', 'args.sourceText');
     }
     if (
       proposal.capabilityId === 'tts' &&
       !proposal.input.args['sourceText'] &&
       !proposal.input.args['voiceText']
     ) {
-      bind(previous.get('translate') ?? previous.get('document_read'), 'text', 'args.sourceText');
+      bind(
+        previous.get('translate') ?? previous.get('transcribe') ?? previous.get('document_read'),
+        'text',
+        'args.sourceText',
+      );
     }
     if (proposal.capabilityId === 'image_gen' || proposal.capabilityId === 'video_gen') {
       bind(previous.get('media_prompt'), 'media_prompt', 'media_prompt');

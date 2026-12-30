@@ -44,6 +44,7 @@ describe('Image Progress & Playground Personalization', () => {
       await reporter.start('a cute anime girl in a garden');
       expect(mockSendMessage).toHaveBeenCalledTimes(1);
       const callArgs = mockSendMessage.mock.calls[0];
+      if (!callArgs) throw new Error('expected sendMessage call');
       expect(callArgs[0]).toBe(999);
       expect(callArgs[1]).toContain('<code>a cute anime girl in a garden</code>');
       expect(callArgs[1]).toContain('[░░░░░░░░░░] 0%');

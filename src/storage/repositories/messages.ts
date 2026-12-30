@@ -1,8 +1,11 @@
+import type { TermsRepo } from './terms.js';
 import type { Collection, Db } from 'mongodb';
 import type { MessageDoc } from '../../domain/entities.js';
 import type { TranscribedMessage } from '../../domain/types.js';
 
 export interface StoredMessage {
+  pendingProjections?: ('lore' | 'social')[];
+  consentRevision?: number;
   telegramId?: number | null;
   telegramTopicId?: number | null;
   messageId?: number | null;
@@ -29,6 +32,7 @@ export class MessagesRepo {
     db: Db,
     private readonly maxStoredPerChat: number,
     private readonly retentionDays: number,
+    private readonly terms?: TermsRepo,
   ) {
     this.col = db.collection<MessageDoc>('messages');
   }
@@ -37,6 +41,21 @@ export class MessagesRepo {
     await this.col.createIndex({ chatId: 1, timestamp: -1 });
     await this.col.createIndex({ chatId: 1 });
     await this.col.createIndex({ userHandle: 1 });
+    await this.col.createIndex({ telegramId: 1, chatId: 1, messageId: 1 });
+    await this.col.createIndex({ chatId: 1, telegramTopicId: 1, timestamp: -1, _id: -1 });
+    await this.col.createIndex({ chatId: 1, messageId: 1 });
+    await this.col.createIndex(
+      { chatId: 1, messageId: 1, isBot: 1 },
+      {
+        name: 'unique_projectable_source',
+        unique: true,
+        partialFilterExpression: {
+          pendingProjections: { $exists: true },
+          messageId: { $type: 'number' },
+          isBot: false,
+        },
+      },
+    );
     if (this.retentionDays > 0) {
       // TTL index on createdAt - Mongo expires raw history after retentionDays.
       const seconds = this.retentionDays * 24 * 60 * 60;
@@ -65,7 +84,25 @@ export class MessagesRepo {
     meta: AddMessageMeta = {},
   ): Promise<void> {
     const now = new Date();
-    await this.col.insertOne({
+    const actor = !isBot && meta.telegramId ? meta.telegramId : undefined;
+    const consentRevision = actor && this.terms ? await this.terms.revision(actor) : undefined;
+    if (
+      consentRevision === null ||
+      (actor &&
+        this.terms &&
+        (await this.terms.withoutHistory(actor, chatId, meta.telegramTopicId ?? null)))
+    )
+      return;
+    const row: MessageDoc = {
+      ...(consentRevision !== undefined ? { consentRevision } : {}),
+      ...(!isBot && meta.messageId != null
+        ? {
+            pendingProjections: (meta.telegramTopicId == null ? ['lore', 'social'] : ['lore']) as (
+              | 'lore'
+              | 'social'
+            )[],
+          }
+        : {}),
       chatId,
       messageId: meta.messageId ?? null,
       userHandle: handle,
@@ -80,8 +117,69 @@ export class MessagesRepo {
       mentionedHandles: meta.mentionedHandles ?? [],
       timestamp: message.timestamp,
       createdAt: now,
-    });
+    };
+    if (row.pendingProjections) {
+      await this.col.updateOne(
+        { chatId, messageId: row.messageId, isBot: false },
+        { $setOnInsert: row },
+        { upsert: true },
+      );
+    } else {
+      await this.col.insertOne(row);
+    }
+    if (actor && this.terms && consentRevision !== (await this.terms.revision(actor))) {
+      await this.col.deleteMany({ chatId, telegramId: actor, consentRevision });
+      return;
+    }
     await this.enforceCap(chatId);
+  }
+
+  async markProjected(chatId: number, ids: number[], projection: 'lore' | 'social'): Promise<void> {
+    if (!ids.length) return;
+    await this.col.updateMany(
+      { chatId, isBot: false, messageId: { $in: ids }, pendingProjections: { $exists: true } },
+      [
+        {
+          $set: {
+            pendingProjections: {
+              $setDifference: [
+                { $ifNull: ['$pendingProjections', ['lore', 'social']] },
+                [projection],
+              ],
+            },
+          },
+        },
+      ],
+    );
+  }
+
+  /** Source and consent must still exist when a long-running extraction is ready to commit. */
+  async allowedForMining(messages: StoredMessage[]): Promise<StoredMessage[]> {
+    if (!this.terms) return messages;
+    const ids = messages.flatMap((m) => (!m.isBot && m.telegramId ? [m.telegramId] : []));
+    const epochs = await this.terms.revisions(ids);
+    return messages.filter(
+      (m) =>
+        m.isBot ||
+        (m.telegramId &&
+          epochs.has(m.telegramId) &&
+          (m.consentRevision === undefined || epochs.get(m.telegramId) === m.consentRevision)),
+    );
+  }
+
+  async requireMiningConsent(chatId: number, messages: StoredMessage[]): Promise<void> {
+    if ((await this.allowedForMining(messages)).length !== messages.length)
+      throw new Error('Memory source consent revoked');
+    const ids = [
+      ...new Set(messages.flatMap((m) => (!m.isBot && m.messageId != null ? [m.messageId] : []))),
+    ];
+    if (!ids.length) return;
+    const seen = await this.col.distinct('messageId', {
+      chatId,
+      isBot: false,
+      messageId: { $in: ids },
+    });
+    if (seen.length !== ids.length) throw new Error('Memory source no longer retained');
   }
 
   /** Trim a chat's stored messages to the configured cap (delete oldest). */
@@ -116,6 +214,8 @@ export class MessagesRepo {
 
   private toStored(d: MessageDoc): StoredMessage {
     return {
+      ...(d.pendingProjections ? { pendingProjections: d.pendingProjections } : {}),
+      ...(d.consentRevision !== undefined ? { consentRevision: d.consentRevision } : {}),
       messageId: d.messageId ?? null,
       telegramId: d.telegramId ?? null,
       telegramTopicId: d.telegramTopicId ?? null,
@@ -160,14 +260,25 @@ export class MessagesRepo {
   }
 
   /** Find a stored message by its Telegram message id. */
-  async findByMessageId(chatId: number, messageId: number): Promise<StoredMessage | null> {
-    const doc = await this.col.findOne({ chatId, messageId });
+  async findByMessageId(
+    chatId: number,
+    messageId: number,
+    telegramTopicId?: number | null,
+  ): Promise<StoredMessage | null> {
+    const doc = await this.col.findOne({
+      chatId,
+      messageId,
+      ...(telegramTopicId !== undefined ? { telegramTopicId } : {}),
+    });
     return doc ? this.toStored(doc) : null;
   }
 
   /** Most recent stored message, or null. */
-  async getLatest(chatId: number): Promise<StoredMessage | null> {
-    const doc = await this.col.findOne({ chatId }, { sort: { timestamp: -1, _id: -1 } });
+  async getLatest(chatId: number, telegramTopicId?: number | null): Promise<StoredMessage | null> {
+    const doc = await this.col.findOne(
+      { chatId, ...(telegramTopicId !== undefined ? { telegramTopicId } : {}) },
+      { sort: { timestamp: -1, _id: -1 } },
+    );
     return doc ? this.toStored(doc) : null;
   }
 
@@ -185,8 +296,8 @@ export class MessagesRepo {
     await this.col.deleteMany({ chatId });
   }
 
-  async deleteByUser(handle: string): Promise<void> {
-    await this.col.deleteMany({ userHandle: handle });
+  async deleteByUser(handle: string, telegramId: number): Promise<void> {
+    await this.col.deleteMany({ userHandle: handle, telegramId: { $in: [null, telegramId] } });
   }
 
   /** Manual retention sweep (in case TTL is disabled or for immediate cleanup). */

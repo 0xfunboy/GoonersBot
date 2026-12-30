@@ -1,3 +1,5 @@
+import { inQuietHours } from './news/preferences.js';
+import { publishOnce } from './services/autonomousPoster.js';
 import { InputFile } from 'grammy';
 import { loadConfig } from './config/index.js';
 import { createLLMProvider, createMiningLLMProvider } from './providers/llm/index.js';
@@ -8,7 +10,8 @@ import { Scheduler } from './jobs/scheduler.js';
 import { runAnimeReleaseJob } from './jobs/animeReleaseJob.js';
 import { createAnimeReleaseNotifier } from './jobs/animeReleaseNotifier.js';
 import { runLearnNotifyJob } from './jobs/learnNotifyJob.js';
-import { buildMiningWindows, withContinuousMiningLock } from './jobs/memoryMiningJob.js';
+import { runLegacyMaintenance } from './jobs/legacyMaintenance.js';
+import { runMemoryMiningJob } from './jobs/memoryMiningJob.js';
 import { KNOWLEDGE_SEED } from './knowledge/seed.js';
 import { getLogger } from './utils/logger.js';
 import { currentLlmUsage, runWithGroupPlan } from './providers/llm/requestContext.js';
@@ -23,118 +26,14 @@ async function runInitialCommunityBackfill(
   storage: Storage,
   services: Services,
 ): Promise<void> {
-  await withContinuousMiningLock(async () => {
-    const log = getLogger();
-    for (const chatId of await storage.chats.listStartedChatIds(services.access.list().chats)) {
-      const backfillJob = `community_backfill_gemma31b_v1:${chatId}`;
-      try {
-        if (await storage.jobs.lastRun(backfillJob)) continue;
-        const messages = await storage.messages.getRecent(
-          chatId,
-          config.env.MAX_STORED_MESSAGES_PER_CHAT,
-        );
-        const windows = buildMiningWindows(
-          messages,
-          { timestamp: 0, messageId: 0 },
-          config.env.MEMORY_MINING_BATCH_MESSAGES,
-          config.env.MEMORY_MINING_CONTEXT_MESSAGES,
-          config.env.MEMORY_MINING_MAX_WINDOW_BYTES,
-        );
-        const language = await storage.chats.getLanguage(chatId, config.env.DEFAULT_LANGUAGE);
-        const nsfwEnabled =
-          (await storage.chats.getNsfwMode(chatId, config.env.LLM_NSFW_DEFAULT_MODE)) !== 'off';
-        const aggregate = {
-          loreStored: 0,
-          loreReinforced: 0,
-          loreUpdated: 0,
-          loreExpired: 0,
-          socialProposed: 0,
-          socialAccepted: 0,
-          socialRejected: 0,
-        };
-        let complete = true;
-        for (const [windowIndex, window] of windows.entries()) {
-          const firstEvidence =
-            window.eligibleSourceMessageIds[0] ??
-            new Date(window.messages[0]?.message.timestamp ?? 0)
-              .toISOString()
-              .replace(/[^0-9]/g, '');
-          const lastEvidence =
-            window.eligibleSourceMessageIds.at(-1) ??
-            new Date(window.messages.at(-1)?.message.timestamp ?? 0)
-              .toISOString()
-              .replace(/[^0-9]/g, '');
-          const checkpoint = `${backfillJob}:window:${firstEvidence}-${lastEvidence}`;
-          if (await storage.jobs.lastRun(checkpoint)) continue;
-          try {
-            const lore = await services.lore.mineAndStore({
-              chatId,
-              messages: window.messages,
-              eligibleSourceMessageIds: window.eligibleSourceMessageIds,
-              language,
-              nsfwEnabled,
-              minConfidence: config.env.MEMORY_AUTO_MIN_CONFIDENCE,
-              source: 'auto',
-              createdByHandle: null,
-            });
-            const social = await services.socialLearning.learn({
-              chatId,
-              messages: window.messages,
-              eligibleSourceMessageIds: window.eligibleSourceMessageIds,
-              language,
-            });
-            if (social.degraded) throw new Error('social structured extraction degraded');
-            aggregate.loreStored += lore.stored;
-            aggregate.loreReinforced += lore.reinforced;
-            aggregate.loreUpdated += lore.updated;
-            aggregate.loreExpired += lore.expired;
-            aggregate.socialProposed += social.proposed;
-            aggregate.socialAccepted += social.accepted;
-            aggregate.socialRejected += social.rejected;
-            await Promise.all([
-              storage.chats.setLoreMiningCursor(chatId, window.cursor),
-              storage.chats.setSocialMiningCursor(chatId, window.cursor),
-              storage.jobs.record(checkpoint, 'done', {
-                windowIndex,
-                newHumanMessages: window.newHumanMessages,
-                lore,
-                social,
-              }),
-            ]);
-          } catch (err) {
-            complete = false;
-            log.warn(
-              { err, chatId, windowIndex },
-              'Gemma community backfill window failed; checkpoint retained for retry',
-            );
-            break;
-          }
-        }
-        // A structured/network failure usually means the shared mining endpoint is unhealthy.
-        // Stop this attempt rather than hammering every remaining chat; the periodic bootstrap
-        // retry resumes from the last per-window checkpoint.
-        if (!complete) break;
-        await storage.jobs.record(backfillJob, 'done', {
-          ...aggregate,
-          model: config.miningLlm.model,
-          windows: windows.length,
-          messages: messages.length,
-        });
-        log.info(
-          {
-            chatId,
-            model: config.miningLlm.model,
-            result: aggregate,
-            windows: windows.length,
-            messages: messages.length,
-          },
-          'community history backfilled with dedicated mining model',
-        );
-      } catch (err) {
-        log.warn({ err, chatId }, 'initial community backfill failed; it will retry next boot');
-      }
-    }
-  });
+  await runMemoryMiningJob(
+    storage,
+    services.lore,
+    config,
+    services.socialLearning,
+    services.access.list().chats,
+    { backfill: true },
+  );
 }
 
 async function main(): Promise<void> {
@@ -147,7 +46,6 @@ async function main(): Promise<void> {
   // 2. Storage.
   const storage = await Storage.connect(config.env);
   await storage.ensureIndexes();
-  await storage.migrateLegacyFacts();
   if (config.env.KNOWLEDGE_SEED_ON_BOOT) {
     await storage.knowledge.upsertMany(KNOWLEDGE_SEED);
     log.info({ entries: KNOWLEDGE_SEED.length }, 'knowledge base seeded');
@@ -160,45 +58,9 @@ async function main(): Promise<void> {
   // 4. Services.
   const services = new Services(config, storage, llm, miningLlm);
   await services.permissions.initialize();
+  await services.terms.recoverPending();
   await services.capabilities.initialize();
   await services.localDevelopment.initialize();
-  for (const chatId of await storage.chats.listStartedChatIds(services.access.list().chats)) {
-    const members = await storage.chatMembers.listMembers(chatId);
-    const totalMessagesByTelegramId = new Map<number, number>();
-    for (const member of members) {
-      const memberMessageCount = Number.isFinite(member.messageCount)
-        ? Math.max(0, member.messageCount)
-        : 0;
-      totalMessagesByTelegramId.set(
-        member.telegramId,
-        (totalMessagesByTelegramId.get(member.telegramId) ?? 0) + memberMessageCount,
-      );
-    }
-    for (const member of members) {
-      const user = await storage.users.getByHandle(member.handle);
-      await services.social.recordPresence({
-        chatId,
-        handle: member.handle,
-        telegramId: member.telegramId,
-        displayName:
-          [user?.firstName, user?.lastName].filter(Boolean).join(' ').trim() || undefined,
-        alias: user?.firstName ?? undefined,
-        seenAt: member.lastSeenAt,
-        messageCountDelta: 0,
-        // Legacy storage is keyed by mutable handle, so one Telegram user can have several rows.
-        // The stable social identity should inherit the aggregate activity without adding it again
-        // on every restart.
-        minimumMessageCount:
-          totalMessagesByTelegramId.get(member.telegramId) ?? member.messageCount,
-      });
-    }
-    const memory = await services.lore.maintainLegacyMemory(chatId);
-    const social = await services.social.maintain(chatId);
-    if (memory.unsafeExpired || memory.cooled || social.members || social.chatState) {
-      log.info({ chatId, memory, social }, 'social/memory lifecycle maintenance applied');
-    }
-  }
-
   // 5. Telegram bot.
   const goonerBot = await createBot(config, services);
 
@@ -206,40 +68,51 @@ async function main(): Promise<void> {
   const autopostTick = async (): Promise<void> => {
     const chats = await storage.chats.listForAutopost(services.access.list().chats);
     for (const c of chats) {
-      if (services.isFreePlan(await services.planForChat(c.chatId))) continue;
-      if (Math.random() >= config.auto.autopostProbability) continue;
-      const post = await services.autonomousPoster.compose(c.language, 'news', {
-        chatId: c.chatId,
-      });
-      if (!post) continue;
-      try {
-        const rendered = post.text ? renderTelegramText(post.text, 'markdown') : undefined;
-        if (post.imageBuffer) {
-          await goonerBot.bot.api.sendPhoto(
-            c.chatId,
-            new InputFile(post.imageBuffer),
-            rendered ? { caption: rendered.text, parse_mode: rendered.parseMode } : {},
-          );
-        } else if (rendered) {
-          await goonerBot.bot.api.sendMessage(c.chatId, rendered.text, {
-            parse_mode: rendered.parseMode,
-          });
-        }
-      } catch (err) {
-        log.warn({ err, chatId: c.chatId }, 'autopost send failed');
-      }
+      if (inQuietHours(c.quietHours)) continue;
+      const plan = await services.planForChat(c.chatId);
+      if (services.isFreePlan(plan) || Math.random() >= config.auto.autopostProbability) continue;
+      await runWithGroupPlan(
+        plan.id,
+        async () => {
+          try {
+            const post = await services.autonomousPoster.compose(c.language, 'news', {
+              chatId: c.chatId,
+            });
+            if (!post?.text || post.imageBuffer) return;
+            const rendered = renderTelegramText(post.text, 'markdown');
+            await publishOnce(post.delivery, () =>
+              goonerBot.bot.api.sendMessage(c.chatId, rendered.text, {
+                parse_mode: rendered.parseMode,
+              }),
+            );
+          } catch (err) {
+            log.warn({ err, chatId: c.chatId }, 'autopost failed');
+          } finally {
+            const usage = currentLlmUsage();
+            await services.quota
+              .recordLlmTokens(c.chatId, (usage?.inputTokens ?? 0) + (usage?.outputTokens ?? 0))
+              .catch((err) => log.warn({ err, chatId: c.chatId }, 'news token accounting failed'));
+          }
+        },
+        { chatId: c.chatId },
+      );
     }
   };
   const generatedImageTick = async (): Promise<void> => {
     const chats = await storage.chats.listForImageAutopost(services.access.list().chats);
     for (const c of chats) {
+      if (inQuietHours(c.quietHours)) continue;
       const plan = await services.planForChat(c.chatId);
       if (services.isFreePlan(plan)) continue;
       if (Math.random() >= config.auto.generatedImageAutopostProbability) continue;
-      const execution = await runWithGroupPlan(plan.id, async () => {
-        const post = await services.generatedImagePoster.compose(c.chatId, c.language);
-        return { post, usage: currentLlmUsage() };
-      });
+      const execution = await runWithGroupPlan(
+        plan.id,
+        async () => {
+          const post = await services.generatedImagePoster.compose(c.chatId, c.language);
+          return { post, usage: currentLlmUsage() };
+        },
+        { chatId: c.chatId },
+      );
       const post = execution.post;
       const llmTokens = (execution.usage?.inputTokens ?? 0) + (execution.usage?.outputTokens ?? 0);
       await services.quota
@@ -371,12 +244,36 @@ async function main(): Promise<void> {
   // 7. Start polling.
   await goonerBot.start();
   log.info('GoonersBot is live');
+  const maintenanceStop = new AbortController();
+  let maintenance: Promise<void> | undefined;
+  let maintenanceDone = false;
+  const startMaintenance = () => {
+    if (
+      !config.env.LEGACY_MAINTENANCE_ENABLED ||
+      maintenance ||
+      maintenanceDone ||
+      maintenanceStop.signal.aborted
+    )
+      return;
+    maintenance = runLegacyMaintenance(storage, services, maintenanceStop.signal)
+      .then(() => {
+        maintenanceDone = true;
+      })
+      .catch((err) =>
+        log.warn({ err }, 'legacy maintenance interrupted, will retry after checkpoint'),
+      )
+      .finally(() => {
+        maintenance = undefined;
+      });
+  };
+  startMaintenance();
   // The first historical extraction can spend an LLM timeout budget. Polling must be live before
   // that
   // work starts, otherwise one exhausted provider can make a healthy bot look offline for minutes.
   let communityBackfillPromise: Promise<void> | undefined;
   const runCommunityBackfill = (): void => {
-    if (communityBackfillPromise) return;
+    startMaintenance();
+    if (!config.env.MEMORY_MINING_ENABLED || communityBackfillPromise) return;
     communityBackfillPromise = runInitialCommunityBackfill(config, storage, services)
       .catch((err) =>
         log.warn({ err }, 'community backfill attempt failed; checkpoints will retry'),
@@ -396,38 +293,39 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     log.info({ signal }, 'shutting down gracefully');
+    maintenanceStop.abort();
     clearTimeout(communityBackfillTimer);
     clearInterval(communityBackfillRetry);
-    await scheduler.stop();
-    await services.companionWork.stop();
-    await services.workflows?.stop();
-    try {
-      await goonerBot.stop();
-    } catch (err) {
-      log.warn({ err }, 'error stopping bot');
+    // Leave room before the service manager's 30-second hard kill.
+    const deadline = setTimeout(() => {
+      log.error('shutdown deadline exceeded, pending leases will be reconciled on startup');
+      process.exit(1);
+    }, 27_000);
+    let failed = false;
+    async function close(name: string, action: () => Promise<unknown>) {
+      try {
+        await action();
+      } catch (err) {
+        failed = true;
+        log.warn({ err, name }, 'shutdown step failed');
+      }
     }
-    try {
-      await services.shutdownAnimeArchive();
-    } catch (err) {
-      log.warn({ err }, 'error stopping anime archive jobs');
-    }
-    try {
-      await services.linkMedia.shutdown();
-    } catch (err) {
-      log.warn({ err }, 'error stopping link-media jobs');
-    }
-    try {
-      await services.localDevelopment.shutdown();
-    } catch (err) {
-      log.warn({ err }, 'error stopping local-development jobs');
-    }
-    await communityBackfillPromise?.catch(() => undefined);
-    try {
-      await storage.close();
-    } catch (err) {
-      log.warn({ err }, 'error closing storage');
-    }
-    process.exit(0);
+    await Promise.all([
+      close('telegram', () => goonerBot.stop()),
+      close('scheduler', () => scheduler.stop()),
+    ]);
+    await Promise.all([
+      close('companion', () => services.companionWork.stop()),
+      close('workflows', async () => services.workflows?.stop()),
+      close('archive', () => services.shutdownAnimeArchive()),
+      close('links', () => services.linkMedia.shutdown()),
+      close('local development', () => services.localDevelopment.shutdown()),
+      maintenance,
+      communityBackfillPromise,
+    ]);
+    await close('storage', () => storage.close());
+    clearTimeout(deadline);
+    process.exit(failed ? 1 : 0);
   };
 
   process.once('SIGINT', () => void shutdown('SIGINT'));

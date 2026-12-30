@@ -5,7 +5,7 @@ import { createLLMProvider } from '../src/providers/llm/factory.js';
 import { createEmbedder } from '../src/rag/embedder.js';
 import { Storage } from '../src/storage/index.js';
 
-const BATCH = 64;
+import { backfillEmbeddings } from '../src/rag/backfill.js';
 
 async function main(): Promise<void> {
   const config = loadConfig();
@@ -22,47 +22,18 @@ async function main(): Promise<void> {
   const storage = await Storage.connect(config.env);
   try {
     await storage.ensureIndexes();
-    let memoryTotal = 0;
-    for (;;) {
-      const items = await storage.memoryItems.listMissingEmbedding(config.embeddings.dim, BATCH);
-      if (items.length === 0) break;
-      const vectors = await embedder.embed(items.map((i) => i.text));
-      for (let i = 0; i < items.length; i += 1) {
-        const item = items[i];
-        const vector = vectors[i] ?? [];
-        if (!item?._id || vector.length !== config.embeddings.dim) continue;
-        await storage.memoryItems.setEmbedding(item._id, vector);
-        memoryTotal += 1;
-      }
-      console.log(`memory_items embedded: ${memoryTotal}`);
-      if (items.length < BATCH) break;
-    }
-
-    let knowledgeTotal = 0;
-    for (;;) {
-      const docs = await storage.knowledge.listMissingEmbedding(config.embeddings.dim, BATCH);
-      if (docs.length === 0) break;
-      const vectors = await embedder.embed(
-        docs.map((d) => [d.topic, ...d.aliases, ...d.tags, d.text].join(' ')),
-      );
-      for (let i = 0; i < docs.length; i += 1) {
-        const doc = docs[i];
-        const vector = vectors[i] ?? [];
-        if (!doc || vector.length !== config.embeddings.dim) continue;
-        await storage.knowledge.setEmbedding(doc.key, vector);
-        knowledgeTotal += 1;
-      }
-      console.log(`knowledge docs embedded: ${knowledgeTotal}`);
-      if (docs.length < BATCH) break;
-    }
-
+    const { memoryTotal, knowledgeTotal } = await backfillEmbeddings(
+      storage,
+      embedder,
+      config.embeddings.dim,
+    );
     console.log(`backfill complete: memory=${memoryTotal} knowledge=${knowledgeTotal}`);
   } finally {
     await storage.close();
   }
 }
 
-main().catch((err) => {
-  console.error(err);
+main().catch(() => {
+  console.error('Embedding backfill interrupted. Check provider and database, then resume.');
   process.exit(1);
 });

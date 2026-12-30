@@ -348,6 +348,25 @@ export class CompanionTaskRepository {
     return result.matchedCount === 1;
   }
 
+  /** Release only this pending intent under the same lease after a definite rejection. */
+  async rejectEffect(claim: TaskClaim, key: string): Promise<boolean> {
+    const now = new Date();
+    const result = await this.col.updateOne(
+      { ...this.authority(claim, now), effects: { $elemMatch: { key, status: 'pending' } } },
+      {
+        $pull: { effects: { key, status: 'pending' } },
+        $set: { updatedAt: now },
+        $push: {
+          events: {
+            $each: [{ at: now, type: 'effect_rejected', version: claim.version, detail: key }],
+            $slice: -100,
+          },
+        },
+      },
+    );
+    return result.modifiedCount === 1;
+  }
+
   async confirmEffect(claim: TaskClaim, key: string, receipt: unknown): Promise<boolean> {
     boundedJson(receipt ?? null, MAX_CHECKPOINT_BYTES);
     const now = new Date();
@@ -478,6 +497,69 @@ export class CompanionTaskRepository {
       recovered += result.modifiedCount;
     }
     return recovered;
+  }
+
+  /** Consume the exact outstanding question once. A synchronous answer closes just the
+   * question. Deferred execution replaces the placeholder with actual deliverables. */
+  async resolveClarification(input: {
+    taskId: string;
+    scope: TaskScope;
+    expectedVersion: number;
+    repliedToMessageId?: number;
+    deferred?: { contract: RequestContract; payload: Record<string, unknown> };
+  }): Promise<CompanionTask | null> {
+    const current = await this.getVisible(input.taskId, input.scope);
+    if (!current?.payload['pending'] || current.version !== input.expectedVersion) return null;
+    const deferred = input.deferred;
+    if (deferred) {
+      boundedJson(deferred.payload, MAX_PAYLOAD_BYTES);
+      if (deferred.payload['pending']) return null;
+    }
+    const now = new Date();
+    const status = deferred ? 'queued' : 'completed';
+    return this.col.findOneAndUpdate(
+      {
+        ...scopeFilter(input.scope),
+        id: input.taskId,
+        version: input.expectedVersion,
+        fence: current.fence,
+        status: { $in: ['queued', 'waiting_for_user', 'running'] },
+        'payload.pending': { $exists: true },
+        ...(input.repliedToMessageId !== undefined ? { messageIds: input.repliedToMessageId } : {}),
+        effects: { $size: 0 },
+      },
+      {
+        $set: {
+          status,
+          ownerId: null,
+          leaseUntil: null,
+          startedAt: null,
+          resumeAt: null,
+          updatedAt: now,
+          ...(deferred
+            ? {
+                contract: requestContractSchema.parse({
+                  ...current.contract,
+                  deliverables: deferred.contract.deliverables,
+                  acceptedVersion: current.contract.acceptedVersion + 1,
+                }),
+                payload: deferred.payload,
+                reason: '',
+              }
+            : {
+                terminalAt: now,
+                reason: 'clarification_answered',
+                summary: 'Clarification accepted',
+              }),
+        },
+        ...(!deferred ? { $unset: { 'payload.pending': '' as const } } : {}),
+        $inc: { version: 1, fence: 1 },
+        $push: {
+          events: { at: now, version: input.expectedVersion + 1, type: 'clarification_answered' },
+        },
+      },
+      { returnDocument: 'after' },
+    );
   }
 
   async control(input: TaskControlEvent): Promise<CompanionTask | null> {

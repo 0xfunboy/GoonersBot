@@ -1,5 +1,5 @@
 import type { CommandResponse } from '../../../domain/types.js';
-import type { CommandSpec } from '../types.js';
+import type { HandlerInput, CommandSpec } from '../types.js';
 import { Priority } from '../types.js';
 import { normalizeHandle } from '../../../utils/handles.js';
 
@@ -17,6 +17,9 @@ export const introduceCommand: CommandSpec = {
     const ok = await services.lore.addManual({
       chatId: context.chatId,
       subjectHandle: person.userHandle,
+      telegramTopicId: context.threadId ?? null,
+      subjectTelegramId: person.telegramId,
+      ...(context.messageId ? { sourceMessageId: context.messageId } : {}),
       text: introduction,
       createdByHandle: person.userHandle,
       category: 'role',
@@ -41,9 +44,24 @@ export const setfactCommand: CommandSpec = {
     const target = hasHandle ? normalizeHandle(args[0] as string) : null;
     const text = (hasHandle ? args.slice(1) : args).join(' ').trim();
     if (text.length === 0) return { text: 'setfact_usage' };
+    const owner = target ? await services.storage.users.findByHandle(target) : null;
+    if (
+      target &&
+      (!owner ||
+        !(await services.terms.hasAccepted(owner.handle, owner.telegramId)) ||
+        (await services.storage.terms.withoutHistory(
+          owner.telegramId,
+          context.chatId,
+          context.threadId ?? null,
+        )))
+    )
+      return { text: 'inappropriate_fact' };
     const ok = await services.lore.addManual({
       chatId: context.chatId,
-      subjectHandle: target,
+      subjectHandle: owner?.handle ?? null,
+      telegramTopicId: context.threadId ?? null,
+      subjectTelegramId: owner?.telegramId ?? null,
+      ...(context.messageId ? { sourceMessageId: context.messageId } : {}),
       text,
       createdByHandle: person.userHandle,
     });
@@ -52,45 +70,164 @@ export const setfactCommand: CommandSpec = {
   },
 };
 
-/** /facts [@handle] - show stored memory for a subject (reads memory_items). */
+async function subjectOf(input: HandlerInput, handle: string) {
+  const { services, person, context } = input;
+  const self = handle.toLowerCase() === person.userHandle.toLowerCase();
+  if (!self && !(context.isGroupAdmin || services.permissions.isBotAdminPerson(person)))
+    return null;
+  const id = self
+    ? person.telegramId
+    : (await services.storage.users.findByHandle(handle))?.telegramId;
+  if (!id) return null;
+  return { telegramId: id, aliases: await services.storage.users.listAliasesByTelegramId(id) };
+}
+
+const PAGE = 5;
+const why = {
+  italian: {
+    auto: 'dedotto dalla conversazione',
+    admin: 'inserito da un amministratore',
+    manual_extract: 'estrazione richiesta',
+    self_declared: 'presentazione personale',
+    migration: 'archivio storico',
+    imported: 'importazione',
+    task: 'lavoro',
+    human: 'salvataggio richiesto',
+    duration: 'senza scadenza automatica',
+  },
+  english: {
+    auto: 'inferred from conversation',
+    admin: 'added by an administrator',
+    manual_extract: 'requested extraction',
+    self_declared: 'self-introduction',
+    migration: 'legacy archive',
+    imported: 'imported',
+    task: 'task',
+    human: 'requested save',
+    duration: 'no automatic expiry',
+  },
+  spanish: {
+    auto: 'deducido de la conversación',
+    admin: 'añadido por un administrador',
+    manual_extract: 'extracción solicitada',
+    self_declared: 'presentación personal',
+    migration: 'archivo histórico',
+    imported: 'importación',
+    task: 'tarea',
+    human: 'guardado solicitado',
+    duration: 'sin caducidad automática',
+  },
+  russian: {
+    auto: 'из беседы',
+    admin: 'добавлено администратором',
+    manual_extract: 'извлечено по запросу',
+    self_declared: 'представление',
+    migration: 'архив',
+    imported: 'импорт',
+    task: 'задача',
+    human: 'сохранено по запросу',
+    duration: 'без автоматического удаления',
+  },
+};
+
+/** Only the actor can see their private companion memories, and only in their original DM. */
 export const factsCommand: CommandSpec = {
   command: 'facts',
   permissions: ['allowed_user', 'not_banned'],
   needsTermsAccepted: true,
   priority: Priority.DEFAULT,
-  async handle({ services, context, person, args }) {
-    const target = args[0] ? normalizeHandle(args[0]) : person.userHandle;
-    const isSelf = target === person.userHandle;
-    const isAdmin = context.isGroupAdmin || services.permissions.isBotAdminPerson(person);
-    if (!isSelf && !isAdmin) return { text: 'facts_forbidden' };
-    const items = await services.lore.listForSubject(context.chatId, target);
-    if (items.length === 0) {
-      const empty: CommandResponse = { text: 'user_facts_empty', vars: { user_handle: target } };
-      return empty;
+  async handle(input) {
+    const { services, context, person, args } = input;
+    const named = Boolean(args[0] && !/^\d+$/.test(args[0]));
+    const target = named ? normalizeHandle(args[0]!) : person.userHandle;
+    const pageRaw = args[named ? 1 : 0] ?? '1';
+    if (args.length > (named ? 2 : 1) || !/^[1-9]\d{0,4}$/.test(pageRaw))
+      return { text: 'facts_usage' };
+    const page = Number(pageRaw);
+    const subject = await subjectOf(input, target);
+    const topic = context.threadId ?? null;
+    if (
+      !subject ||
+      !(await services.terms.hasAccepted(target, subject.telegramId)) ||
+      (await services.storage.terms.withoutHistory(subject.telegramId, context.chatId, topic))
+    )
+      return { text: 'facts_forbidden' };
+    const language = await services.getLanguage(context.chatId);
+    const labels =
+      why[
+        language === 'italian' || language === 'spanish' || language === 'russian'
+          ? language
+          : 'english'
+      ];
+    const entries = (
+      await services.storage.memoryItems.listForActor(context.chatId, topic, subject)
+    ).map((item) => ({
+      id: item._id,
+      source: labels[item.source],
+      ids: item.sourceMessageIds,
+      at: item.firstSeenAt ?? item.createdAt,
+      text: item.text,
+    }));
+    if (!context.isGroup && subject.telegramId === person.telegramId) {
+      const privateRows = await services.storage.companionMemory.execute(
+        { chatId: context.chatId, telegramTopicId: topic, ownerTelegramId: person.telegramId },
+        { operation: 'list' },
+      );
+      for (const row of privateRows.memories) {
+        if (row.id.startsWith('legacy:')) continue;
+        entries.push({
+          id: 'personale:' + row.id,
+          source: labels[row.provenance.source],
+          ids: row.provenance.messageId ? [row.provenance.messageId] : [],
+          at: row.provenance.sourceAt ?? row.createdAt,
+          text: row.text,
+        });
+      }
     }
-    const resp: CommandResponse = {
-      text: 'user_facts',
-      vars: { user_handle: target, facts: items.map((i) => i.text).join('\n- ') },
+    const selected = entries.slice((page - 1) * PAGE, page * PAGE);
+    if (!selected.length) return { text: 'user_facts_empty', vars: { user_handle: target } };
+    const rows = selected.map((item) => {
+      const date = new Date(item.at);
+      const when = Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 10) : '—';
+      const source = item.ids.length ? ' · #' + item.ids.slice(0, 3).join(', #') : '';
+      const excerpt = item.text.length > 420 ? item.text.slice(0, 417) + '…' : item.text;
+      return [
+        excerpt,
+        when + ' · ' + item.source + source + ' · ' + labels.duration,
+        '/forget ' + item.id,
+      ].join('\n');
+    });
+    if (page * PAGE < entries.length)
+      rows.push('/facts ' + (named ? target + ' ' : '') + (page + 1));
+    return {
+      rawText: [target + ' · ' + page + '/' + Math.ceil(entries.length / PAGE), ...rows].join(
+        '\n\n',
+      ),
+      textFormat: 'plain',
+      ephemeralMs: 120_000,
     };
-    return resp;
   },
 };
 
-/** /clearfacts [@handle] - expire stored memory (self anytime; others require admin). */
 export const clearfactsCommand: CommandSpec = {
   command: 'clearfacts',
   permissions: ['allowed_user', 'not_banned'],
   needsTermsAccepted: false,
   priority: Priority.DEFAULT,
-  async handle({ services, context, person, args }) {
+  async handle(input) {
+    const { services, context, person, args } = input;
     const target = args[0] ? normalizeHandle(args[0]) : person.userHandle;
-    const isSelf = target === person.userHandle;
-    const isAdmin = context.isGroupAdmin || services.permissions.isBotAdminPerson(person);
-    if (!isSelf && !isAdmin) return { text: 'clearfacts_forbidden' };
-    await Promise.all([
-      services.lore.expireForSubject(context.chatId, target),
-      services.social?.forgetMember(context.chatId, target) ?? Promise.resolve(false),
-    ]);
+    const subject = await subjectOf(input, target);
+    if (!subject || args.length > 1) return { text: 'clearfacts_forbidden' };
+    await services.storage.memoryItems.clearForActor(
+      context.chatId,
+      context.threadId ?? null,
+      subject,
+    );
+    if (context.threadId == null) {
+      for (const alias of subject.aliases)
+        await services.social?.forgetMember(context.chatId, alias);
+    }
     return { text: 'facts_cleared', vars: { user_handle: target } };
   },
 };
@@ -102,7 +239,7 @@ export const loreCommand: CommandSpec = {
   needsTermsAccepted: true,
   priority: Priority.DEFAULT,
   async handle({ services, context }) {
-    const items = await services.lore.topLore(context.chatId, 5);
+    const items = await services.lore.topLore(context.chatId, 5, context.threadId ?? null);
     if (items.length === 0) {
       const empty: CommandResponse = { text: 'lore_empty' };
       return empty;
@@ -116,7 +253,7 @@ export const loreCommand: CommandSpec = {
 };
 
 /**
- * /forget - reply to a message to forget memory mined from it; admins can /forget <memoryId>.
+ * /forget - reply to a message to forget memory mined from it; owners or admins can /forget <memoryId>.
  */
 export const forgetCommand: CommandSpec = {
   command: 'forget',
@@ -125,16 +262,41 @@ export const forgetCommand: CommandSpec = {
   priority: Priority.DEFAULT,
   async handle({ services, context, person, args }) {
     const isAdmin = context.isGroupAdmin || services.permissions.isBotAdminPerson(person);
-    if (args[0] && isAdmin) {
-      const ok = await services.lore.expireById(context.chatId, args[0]);
-      return ok ? { text: 'forget_done' } : { text: 'forget_none' };
+    if (args.length > 1) return { text: 'forget_usage' };
+    if (args[0]) {
+      const raw = args[0];
+      if (/^personale:[a-f0-9-]{24,36}$/i.test(raw)) {
+        const res = await services.storage.companionMemory.execute(
+          {
+            chatId: context.chatId,
+            telegramTopicId: context.threadId ?? null,
+            ownerTelegramId: person.telegramId,
+          },
+          { operation: 'forget', memoryId: raw.slice('personale:'.length) },
+        );
+        return { text: res.changed ? 'forget_done' : 'forget_none' };
+      }
+      const id = raw.replace(/^legacy:/, '');
+      if (!/^[a-f0-9]{24}$/i.test(id)) return { text: 'forget_usage' };
+      const subject = isAdmin
+        ? undefined
+        : {
+            telegramId: person.telegramId,
+            aliases: await services.storage.users.listAliasesByTelegramId(person.telegramId),
+          };
+      const ok = await services.storage.memoryItems.forgetById(context.chatId, id, {
+        telegramTopicId: context.threadId ?? null,
+        ...(subject ? { subject } : {}),
+      });
+      return { text: ok ? 'forget_done' : 'forget_none' };
     }
     if (context.repliedToMessageId) {
       const source = await services.storage.messages.findByMessageId(
         context.chatId,
         context.repliedToMessageId,
+        context.threadId ?? null,
       );
-      if (!isAdmin && (!source || normalizeHandle(source.handle) !== person.userHandle)) {
+      if (!source || source.isBot || (!isAdmin && source.telegramId !== person.telegramId)) {
         return { text: 'forget_forbidden' };
       }
       const [loreRemoved, socialRemoved] = await Promise.all([

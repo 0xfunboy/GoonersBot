@@ -71,9 +71,9 @@ describe('/translate command', () => {
       ]),
     );
     expect(chatCompletion).toHaveBeenCalledTimes(1);
-    expect(chatCompletion.mock.calls[0][0].system).toContain('Spanish');
-    expect(chatCompletion.mock.calls[0][0].messages[0].content).toBe('ciao mondo');
-    expect(chatCompletion.mock.calls[0][0].model).toBe('economy');
+    expect(chatCompletion.mock.calls[0]?.[0].system).toContain('Spanish');
+    expect(chatCompletion.mock.calls[0]?.[0].messages[0].content).toBe('ciao mondo');
+    expect(chatCompletion.mock.calls[0]?.[0].model).toBe('economy');
     expect(res?.rawText).toBe('hola mundo');
   });
 
@@ -90,7 +90,7 @@ describe('/translate command', () => {
     const res = await translateCommand.handle(
       input(services, ctx({ repliedToMessageId: 9 }), ['inglese']),
     );
-    expect(findByMessageId).toHaveBeenCalledWith(-1, 9);
+    expect(findByMessageId).toHaveBeenCalledWith(-1, 9, null);
     expect(res?.rawText).toBe('hello');
   });
 });

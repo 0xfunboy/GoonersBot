@@ -681,7 +681,7 @@ describe('ReplyPlanner', () => {
   });
 
   it('demotes casual banter routing into a chat-sized human reaction', () => {
-    const casualSignal = {
+    const casualSignal: NonNullable<SceneAnalysis['socialSignal']> = {
       situation: 'casual',
       supportNeed: 'none',
       posture: 'playful',
@@ -718,7 +718,7 @@ describe('ReplyPlanner', () => {
   });
 
   it('keeps explicit mutual banter licensed but bounded', () => {
-    const banterSignal = {
+    const banterSignal: NonNullable<SceneAnalysis['socialSignal']> = {
       situation: 'banter',
       supportNeed: 'none',
       posture: 'sparring',
@@ -748,7 +748,7 @@ describe('ReplyPlanner', () => {
   });
 
   it('recent negative feedback disables another performative comeback', () => {
-    const banterSignal = {
+    const banterSignal: NonNullable<SceneAnalysis['socialSignal']> = {
       situation: 'banter',
       supportNeed: 'none',
       posture: 'sparring',
@@ -803,6 +803,7 @@ describe('TurnEvaluator', () => {
       music: true,
       linkMedia: true,
       imageGeneration: true,
+      videoGeneration: true,
       translation: true,
       tts: true,
     },

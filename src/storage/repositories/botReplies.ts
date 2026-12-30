@@ -49,8 +49,16 @@ export class BotRepliesRepo {
     return res.insertedId.toString();
   }
 
-  async getRecent(chatId: number, limit: number): Promise<BotReplyRecord[]> {
-    const docs = await this.col.find({ chatId }).sort({ createdAt: -1 }).limit(limit).toArray();
+  async getRecent(
+    chatId: number,
+    limit: number,
+    telegramTopicId: number | null = null,
+  ): Promise<BotReplyRecord[]> {
+    const docs = await this.col
+      .find({ chatId, telegramTopicId })
+      .sort({ createdAt: -1 })
+      .limit(limit)
+      .toArray();
     return docs.map((d: WithId<Doc>) => ({ ...(d as Doc), _id: d._id.toString() }));
   }
 
@@ -58,9 +66,10 @@ export class BotRepliesRepo {
     chatId: number,
     recipientHandle: string,
     limit: number,
+    telegramTopicId: number | null = null,
   ): Promise<BotReplyRecord[]> {
     const docs = await this.col
-      .find({ chatId, recipientHandle })
+      .find({ chatId, recipientHandle, telegramTopicId })
       .sort({ createdAt: -1 })
       .limit(limit)
       .toArray();

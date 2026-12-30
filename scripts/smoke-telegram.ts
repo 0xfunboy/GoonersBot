@@ -8,6 +8,7 @@
  */
 import type { Api, RawApi } from 'grammy';
 import { loadConfig } from '../src/config/index.js';
+import { createMiningLLMProvider } from '../src/providers/llm/factory.js';
 import { createLLMProvider } from '../src/providers/llm/index.js';
 import { Storage } from '../src/storage/index.js';
 import { Services } from '../src/services/index.js';
@@ -56,22 +57,24 @@ function makeCallbackUpdate(updateId: number, data: string) {
 
 async function main(): Promise<void> {
   const config = loadConfig();
+  if (!/^goonerbot_(?:smoke|test)_[a-z0-9_]+$/.test(config.env.MONGO_DB))
+    throw new Error('Use an isolated MONGO_DB=goonerbot_smoke_<run> database');
   const storage = await Storage.connect(config.env);
   await storage.ensureIndexes();
   // fresh chat
   await storage.messages.reset(CHAT_ID);
   const llm = createLLMProvider(config.llm, config.embeddings);
-  const services = new Services(config, storage, llm);
+  const services = new Services(config, storage, llm, createMiningLLMProvider(config.miningLlm));
 
   const { bot } = await createBot(config, services);
   await bot.init();
 
   // Capture transformer: short-circuit outgoing calls, record sends. Treat the user as admin.
   (bot.api as Api<RawApi>).config.use((async (
-    prev,
+    _prev,
     method,
     payload: Record<string, unknown>,
-    signal,
+    _signal,
   ) => {
     if (method === 'getChatMember') {
       return {
@@ -101,7 +104,7 @@ async function main(): Promise<void> {
         result: { message_id: 1, date: 0, chat: { id: CHAT_ID, type: 'supergroup' } },
       } as never;
     }
-    return prev(method, payload, signal);
+    throw new Error('Unexpected Telegram method in smoke run: ' + method);
   }) as Parameters<Api<RawApi>['config']['use']>[0]);
 
   const lastTextSince = (n: number): string => {

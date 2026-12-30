@@ -1,3 +1,4 @@
+import type { EmbeddingSpace } from '../../rag/types.js';
 import {
   MongoServerError,
   ObjectId,
@@ -47,6 +48,21 @@ function indexKeyMatches(key: unknown, expected: Readonly<Record<string, number>
   );
 }
 
+export interface MemorySubjectScope {
+  telegramId: number;
+  aliases: string[];
+}
+
+function subjectFilter(scope: MemorySubjectScope): Filter<MemoryDoc> {
+  return {
+    subjectType: 'user',
+    $or: [
+      { subjectTelegramId: scope.telegramId },
+      { subjectTelegramId: null, subjectHandle: { $in: scope.aliases } },
+    ],
+  };
+}
+
 export class MemoryItemsRepo {
   private readonly col: Collection<MemoryDoc>;
 
@@ -63,7 +79,15 @@ export class MemoryItemsRepo {
     await col.createIndex({ chatId: 1, subjectHandle: 1, status: 1 });
     await col.createIndex({ chatId: 1, category: 1, status: 1 });
     await col.createIndex({ chatId: 1, involvedHandles: 1 });
-    await col.createIndex({ chatId: 1, status: 1, embedding: 1 });
+    await col.createIndex({ chatId: 1, sourceMessageIds: 1 });
+    await col.createIndex({ subjectTelegramId: 1 });
+    await col.createIndex({
+      chatId: 1,
+      status: 1,
+      'embeddingSpace.model': 1,
+      'embeddingSpace.version': 1,
+      'embeddingSpace.dim': 1,
+    });
     // UPGRADE PATH: when memory_items grows beyond in-process cosine scale, add an Atlas
     // $vectorSearch index for embedding and keep this normal index for self-hosted Mongo fallback.
     await col.createIndex({ updatedAt: -1 });
@@ -187,6 +211,11 @@ export class MemoryItemsRepo {
       ),
     ];
     if (evidenceIds.length === 0) return false;
+    const row = this.privacy
+      ? await this.col.findOne({ _id: new ObjectId(id) }, { projection: { chatId: 1 } })
+      : null;
+    if (this.privacy && (!row || !(await this.privacy.allowsSources(row.chatId, evidenceIds))))
+      return false;
     const now = new Date();
     const res = await this.col.updateOne(
       {
@@ -217,6 +246,15 @@ export class MemoryItemsRepo {
         },
       ],
     );
+    if (
+      this.privacy &&
+      row &&
+      res.modifiedCount &&
+      !(await this.privacy.allowsSources(row.chatId, evidenceIds))
+    ) {
+      await this.col.deleteOne({ _id: row._id, sourceMessageIds: { $in: evidenceIds } });
+      return false;
+    }
     return res.modifiedCount > 0;
   }
 
@@ -257,7 +295,7 @@ export class MemoryItemsRepo {
             lastSeenAt: now,
             updatedAt: now,
           },
-          $unset: { embedding: '' },
+          $unset: { embedding: '', embeddingSpace: '' },
           $inc: { revision: 1 },
           $push: { history: { $each: [revision], $slice: -8 } },
           $addToSet: { sourceMessageIds: { $each: c.sourceMessageIds ?? [] } },
@@ -288,35 +326,89 @@ export class MemoryItemsRepo {
 
   async listActiveWithEmbedding(
     chatId: number,
-    embeddingDim: number,
+    space: EmbeddingSpace,
     limit = 250,
   ): Promise<MemoryItem[]> {
     const docs = await this.col
-      .find({ chatId, status: 'active', embedding: { $exists: true } })
+      .find({
+        chatId,
+        status: 'active',
+        'embeddingSpace.model': space.model,
+        'embeddingSpace.version': space.version,
+        'embeddingSpace.dim': space.dim,
+        embedding: { $size: space.dim },
+      })
       .sort({ salience: -1, updatedAt: -1 })
       .limit(limit)
       .toArray();
-    return docs.map((d) => this.view(d)).filter((d) => d.embedding?.length === embeddingDim);
+    return docs.map((doc) => this.view(doc));
   }
 
-  async listMissingEmbedding(embeddingDim: number, limit = 500): Promise<MemoryItem[]> {
+  async listMissingEmbedding(space: EmbeddingSpace, limit = 500): Promise<MemoryItem[]> {
     const docs = await this.col
       .find({
         status: 'active',
-        $or: [{ embedding: { $exists: false } }, { embedding: { $not: { $size: embeddingDim } } }],
+        $or: [
+          { 'embeddingSpace.model': { $ne: space.model } },
+          { 'embeddingSpace.version': { $ne: space.version } },
+          { 'embeddingSpace.dim': { $ne: space.dim } },
+          { embedding: { $not: { $size: space.dim } } },
+        ],
       })
-      .sort({ updatedAt: 1 })
+      .sort({ _id: 1 })
       .limit(limit)
       .toArray();
-    return docs.map((d) => this.view(d));
+    return docs.map((doc) => this.view(doc));
   }
 
-  async setEmbedding(id: string, embedding: number[]): Promise<void> {
-    if (!ObjectId.isValid(id)) return;
-    await this.col.updateOne(
-      { _id: new ObjectId(id) },
-      { $set: { embedding, updatedAt: new Date() } },
+  async setEmbedding(
+    source: MemoryItem,
+    embedding: number[],
+    space: EmbeddingSpace,
+  ): Promise<boolean> {
+    if (
+      !source._id ||
+      !ObjectId.isValid(source._id) ||
+      !space.model ||
+      !space.version ||
+      embedding.length !== space.dim ||
+      !embedding.every(Number.isFinite)
+    )
+      return false;
+    const result = await this.col.updateOne(
+      { _id: new ObjectId(source._id), status: 'active', text: source.text },
+      { $set: { embedding, embeddingSpace: space } },
     );
+    return result.matchedCount === 1;
+  }
+
+  async listForActor(
+    chatId: number,
+    telegramTopicId: number | null,
+    subject: MemorySubjectScope,
+  ): Promise<MemoryItem[]> {
+    const rows = await this.col
+      .find(
+        { chatId, telegramTopicId, status: 'active', ...subjectFilter(subject) },
+        { projection: { embedding: 0, history: 0 } },
+      )
+      .collation({ locale: 'en', strength: 2 })
+      .sort({ updatedAt: -1, _id: -1 })
+      .toArray();
+    return rows.map((row) => this.view(row));
+  }
+
+  async clearForActor(
+    chatId: number,
+    telegramTopicId: number | null,
+    subject: MemorySubjectScope,
+  ): Promise<number> {
+    const rows = await this.listForActor(chatId, telegramTopicId, subject);
+    let count = 0;
+    for (const row of rows)
+      if (row._id && (await this.forgetById(chatId, row._id, { telegramTopicId, subject })))
+        count++;
+    return count;
   }
 
   async listForSubject(
@@ -331,11 +423,16 @@ export class MemoryItemsRepo {
     return docs.map((d) => this.view(d));
   }
 
-  async listTopLore(chatId: number, limit = 5): Promise<MemoryItem[]> {
+  async listTopLore(
+    chatId: number,
+    limit = 5,
+    telegramTopicId: number | null = null,
+  ): Promise<MemoryItem[]> {
     const docs = await this.col
       .find({
         chatId,
         status: 'active',
+        telegramTopicId,
         subjectType: { $in: ['group', 'meme', 'running_joke', 'event'] },
       })
       .sort({ salience: -1, useCount: -1 })
@@ -510,11 +607,23 @@ export class MemoryItemsRepo {
     return this.col.countDocuments({ chatId, status: 'active', ...filter });
   }
 
-  async forgetById(chatId: number, id: string): Promise<boolean> {
+  async forgetById(
+    chatId: number,
+    id: string,
+    scope: { telegramTopicId: number | null; subject?: MemorySubjectScope },
+  ): Promise<boolean> {
     if (!ObjectId.isValid(id)) return false;
-    const item = await this.col.findOne({ _id: new ObjectId(id), chatId });
+    const filter: Filter<MemoryDoc> = {
+      _id: new ObjectId(id),
+      chatId,
+      telegramTopicId: scope.telegramTopicId,
+      status: 'active',
+      ...(scope.subject ? subjectFilter(scope.subject) : {}),
+    };
+    const options = { collation: { locale: 'en', strength: 2 } };
+    const item = await this.col.findOne(filter, options);
     if (!item) return false;
     await this.privacy?.blockMemory(chatId, item.text, item.sourceMessageIds);
-    return (await this.col.deleteOne({ _id: item._id, chatId })).deletedCount === 1;
+    return (await this.col.deleteOne({ ...filter, text: item.text }, options)).deletedCount === 1;
   }
 }

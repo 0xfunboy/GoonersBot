@@ -2,6 +2,44 @@ import { describe, expect, it } from 'vitest';
 import { analyzeData } from '../src/companion/data/analyze.js';
 
 describe('deterministic companion data analysis', () => {
+  it('sums Italian decimal commas exactly and leaves grouped labels untouched', () => {
+    const data = analyzeData({
+      text: '\uFEFF"Regione, codice";Ricavi\r\n"Nord; 1";1.234,56\r\n"Nord; 1";-10,32\r\n"Nord; 1";0,01\r\n"Nord; 1";11.2\r\nSud;0,2',
+      format: 'csv',
+      operation: 'group_by',
+      numericColumn: 'Ricavi',
+      groupColumn: 'Regione, codice',
+    });
+    expect(data.metrics[0]).toMatchObject({
+      group: 'Nord; 1',
+      sum: '1224.25',
+      count: 3,
+      invalid: 1,
+      missing: 0,
+    });
+    expect(data.metrics[1]).toMatchObject({ group: 'Sud', sum: '0.2' });
+    expect(data.summary).toContain('Italian decimal comma');
+    expect(data.csv).toContain('1224.25');
+  });
+  it('preserves exact quoted decimals and separates ambiguity from missing cells', () => {
+    const data = analyzeData({
+      text: 'id,importo\nx,"9007199254740993,12"\ny,"0,01"\nz,',
+      format: 'csv',
+      operation: 'summarize',
+    });
+    expect(data.metrics[0]).toMatchObject({
+      column: 'importo',
+      sum: '9007199254740993.13',
+      missing: 1,
+    });
+    expect(
+      analyzeData({ text: 'Importo\n0,10\n0,20', format: 'csv', operation: 'summarize' }).metrics[0]
+        ?.sum,
+    ).toBe('0.3');
+    expect(() =>
+      analyzeData({ text: 'A,B;C\n1;2;3', format: 'csv', operation: 'summarize' }),
+    ).toThrow(/Ambiguous/);
+  });
   it('groups quoted CSV and distinguishes missing/invalid cells with exact decimal totals', () => {
     const result = analyzeData({
       text: 'team,amount\r\n"North, west",0.1\r\n"North, west",0.2\r\n"North, west",\r\n"North, west",NaN\r\nSouth,-2\r\nSouth,1\r\n',

@@ -35,7 +35,7 @@ describe('resolveVoiceConfig', () => {
     expect(v.tts.model).toBe('tts-1');
     expect(v.tts.tailPaddingMs).toBe(600);
     expect(v.stt.language).toBe('auto');
-    expect(v.stt.transcribeAll).toBe(true);
+    expect(v.stt.transcribeAll).toBe(false);
   });
 });
 
@@ -112,7 +112,7 @@ describe('/voice command', () => {
       storage: { messages: { findByMessageId, getLatest: vi.fn() } },
     };
     const res = await voiceCommand.handle(input(services, ctx({ repliedToMessageId: 42 })));
-    expect(findByMessageId).toHaveBeenCalledWith(-1, 42);
+    expect(findByMessageId).toHaveBeenCalledWith(-1, 42, null);
     expect(synth).toHaveBeenCalledWith('ciao mondo', 'italian');
     expect(res?.audioBuffer).toBeInstanceOf(Buffer);
   });
@@ -145,7 +145,7 @@ describe('/voice command', () => {
       storage: { messages: { findByMessageId: vi.fn(), getLatest } },
     };
     const res = await voiceCommand.handle(input(services));
-    expect(getLatest).toHaveBeenCalledWith(-1);
+    expect(getLatest).toHaveBeenCalledWith(-1, null);
     expect(res?.audioBuffer).toBeInstanceOf(Buffer);
   });
 

@@ -1,3 +1,4 @@
+import { recordCurrentLlmUsage, startModelAttempt } from '../src/providers/llm/requestContext.js';
 import { describe, expect, it, vi } from 'vitest';
 import type { ChatContext, Person } from '../src/domain/types.js';
 import {
@@ -86,7 +87,7 @@ describe('dynamic capability command admission', () => {
     });
     expect(recordUsage).toHaveBeenCalledWith(
       expect.objectContaining({
-        handle: '@seven',
+        handle: 'telegram:7',
         chatId: -100,
         inputTokens: 13,
         outputTokens: 7,
@@ -120,6 +121,42 @@ describe('dynamic capability command admission', () => {
     });
     expect(executeCommand).not.toHaveBeenCalled();
     expect(recordLlmTokens).not.toHaveBeenCalled();
+  });
+
+  it('settles completed attempts when a subsequent dynamic step fails', async () => {
+    const { services, executeCommand, admitConversation, recordLlmTokens, recordUsage } =
+      dynamicServices();
+    admitConversation.mockResolvedValue({
+      allowed: true,
+      tokenReservation: 500,
+      reservationId: 'turn',
+    });
+    executeCommand.mockImplementation(async () => {
+      recordCurrentLlmUsage({ inputTokens: 11, outputTokens: 4, estimated: false });
+      startModelAttempt('chat', 'local', 'test', 1000).finish('ok');
+      startModelAttempt('repair', 'local', 'test', 1000).finish('timeout');
+      throw new Error('incomplete');
+    });
+    await expect(
+      executeDynamicCapabilityTurn({
+        services: services as never,
+        person,
+        context,
+        command: 'test',
+        input: 'sample',
+        language: 'italian',
+      }),
+    ).rejects.toThrow('incomplete');
+    expect(recordLlmTokens).toHaveBeenCalledWith(-100, 15, 500, 'turn');
+    expect(recordUsage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        points: 15,
+        modelAttempts: [
+          expect.objectContaining({ status: 'ok' }),
+          expect.objectContaining({ status: 'timeout' }),
+        ],
+      }),
+    );
   });
 
   it('releases the reserved estimate when provider execution fails', async () => {

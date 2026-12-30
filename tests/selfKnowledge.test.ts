@@ -53,7 +53,9 @@ describe('SelfKnowledgeService', () => {
       inputMessageId: 77,
       scene: { currentTopic: 'formatted ID' },
       evaluation: { action: 'answer', valueTarget: 'truth' },
-      cortex: { intents: ['answer'], toolCalls: [] },
+      cortex: { intents: ['answer'], tools: [] },
+      sources: 0,
+      outputChars: 9,
       providerSources: [],
       finalText: 'old reply',
     }).buildContext({
@@ -64,7 +66,8 @@ describe('SelfKnowledgeService', () => {
 
     expect(out).toContain('LAST STORED BRAIN TURN');
     expect(out).toContain('inputMessageId=77');
-    expect(out).toContain('previous output="old reply"');
+    expect(out).toContain('outputChars=9');
+    expect(out).not.toContain('old reply');
   });
 
   it('repairs known-false self claims before they can reach Telegram', () => {

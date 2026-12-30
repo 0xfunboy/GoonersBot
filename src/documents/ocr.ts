@@ -1,6 +1,7 @@
-import { mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { access, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, isAbsolute, join } from 'node:path';
 import { createAbortScope } from '../utils/abort.js';
 import { runProcess, runProcessChecked } from '../utils/process.js';
 
@@ -44,6 +45,10 @@ export class DocumentOcr {
       };
     const probe = async (bin: string, args: string[]): Promise<boolean> => {
       try {
+        if (isAbsolute(bin)) {
+          await access(bin, constants.X_OK);
+          if (!(await stat(bin)).isFile()) return false;
+        }
         return (await runProcess(bin, args, { timeoutMs: 5000, maxStderrBytes: 4096 })).code === 0;
       } catch {
         return false;
@@ -107,7 +112,7 @@ export class DocumentOcr {
     buffer: Buffer,
     mime: string,
     signal?: AbortSignal,
-  ): Promise<{ text: string; pages: number }> {
+  ): Promise<{ text: string; pages: number; pageTexts: { num: number; text: string }[] }> {
     if (buffer.length > 20 * 1024 * 1024) throw new Error('OCR input exceeds 20 MiB');
     const pdf = mime === 'application/pdf';
     const readiness = await this.status();
@@ -154,8 +159,8 @@ export class DocumentOcr {
           .map((name) => join(directory, name));
         if (!images.length) throw new Error('PDF rasterizer produced no pages');
       }
-      const text: string[] = [];
-      for (const [index, image] of images.entries()) {
+      const pageTexts: { num: number; text: string }[] = [];
+      for (const image of images) {
         scope.signal.throwIfAborted();
         // Verify raster size independently of the child RLIMIT before handing it to OCR.
         if (pdf && (await stat(image)).size > 8 * 1024 * 1024)
@@ -172,11 +177,19 @@ export class DocumentOcr {
           },
           'document OCR',
         );
-        text.push(
-          `${pdf ? `[OCR page ${index + 1}]\n` : ''}${result.stdout.toString('utf8').trim()}`,
-        );
+        const num = pdf ? Number(/^page-(\d+)\.png$/.exec(basename(image))?.[1]) : 1;
+        if (!Number.isSafeInteger(num) || num < 1 || num > this.maxPages)
+          throw new Error('Unrecognized OCR page number');
+        pageTexts.push({ num, text: result.stdout.toString('utf8').trim() });
       }
-      return { text: text.join('\n\n'), pages: images.length };
+      return {
+        text: pageTexts
+          .filter((p) => p.text)
+          .map((p) => (pdf ? '[OCR page ' + p.num + ']\n' + p.text : p.text))
+          .join('\n\n'),
+        pages: images.length,
+        pageTexts,
+      };
     } finally {
       scope.dispose();
       await rm(directory, { recursive: true, force: true });

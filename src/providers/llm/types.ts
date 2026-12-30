@@ -1,3 +1,4 @@
+import type { EmbeddingBatch } from '../../rag/types.js';
 /**
  * LLM provider abstraction.
  *
@@ -36,6 +37,7 @@ export interface ChatResult {
 }
 
 export interface ChatRequest {
+  stage?: import('./requestContext.js').LlmStage;
   system?: string;
   messages: ChatMessage[];
   temperature?: number;
@@ -113,6 +115,7 @@ export interface ScoreAutoEngageRequest {
 
 /** A schema-validated JSON request. The provider parses + zod-validates + repairs once. */
 export interface JsonRequest<T> {
+  stage?: import('./requestContext.js').LlmStage;
   system?: string;
   prompt: string;
   schema: import('zod').ZodType<T>;
@@ -147,6 +150,7 @@ export interface LLMProvider {
   visionCompletion?(req: VisionRequest): Promise<ChatResult>;
   transcribeAudio?(req: TranscribeRequest): Promise<string>;
   generateImage?(req: ImageRequest): Promise<ImageResult>;
+  embedBatch?(texts: string[]): Promise<EmbeddingBatch>;
   embed?(texts: string[]): Promise<number[][]>;
 
   scoreAutoEngage(req: ScoreAutoEngageRequest): Promise<AutoEngageScore>;

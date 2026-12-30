@@ -49,13 +49,16 @@ export class LoreEngine {
     source: MemoryItem['source'];
     createdByHandle: string | null;
     eligibleSourceMessageIds?: readonly number[];
+    beforeCommit?: () => Promise<void>;
   }): Promise<MineAndStoreResult> {
-    const [existing, knownHandles] = await Promise.all([
+    const [available, knownHandles] = await Promise.all([
       // Keep the complete retained set available for local relevance selection and dedupe. The
       // prompt builder sends only a compact top slice, so this no longer inflates Gemma input.
       this.storage.memoryItems.listActive(params.chatId, 1_000),
       this.storage.chatMembers.listHandles(params.chatId),
     ]);
+    const topicsInScope = new Set(params.messages.map((m) => m.telegramTopicId ?? null));
+    const existing = available.filter((item) => topicsInScope.has(item.telegramTopicId ?? null));
     const candidates = await this.miner.extractCandidates({
       messages: params.messages,
       existingMemories: existing,
@@ -66,6 +69,7 @@ export class LoreEngine {
       knownHandles,
     });
 
+    await params.beforeCommit?.();
     let stored = 0;
     let reinforced = 0;
     let updated = 0;
@@ -183,6 +187,9 @@ export class LoreEngine {
     createdByHandle: string;
     toxicity?: MemoryItem['toxicity'];
     category?: MemoryCategory;
+    telegramTopicId?: number | null;
+    subjectTelegramId?: number | null;
+    sourceMessageId?: number;
     source?: Extract<MemoryItem['source'], 'self_declared' | 'admin'>;
   }): Promise<boolean> {
     const text = params.text.trim();
@@ -192,6 +199,8 @@ export class LoreEngine {
       params.category ?? (params.subjectHandle ? 'reputation' : 'group_lore');
     const candidate: MemoryCandidate = {
       subjectType,
+      telegramTopicId: params.telegramTopicId ?? null,
+      subjectTelegramId: params.subjectTelegramId ?? null,
       subjectHandle: params.subjectHandle,
       involvedHandles: params.subjectHandle ? [params.subjectHandle] : [],
       category,
@@ -200,8 +209,8 @@ export class LoreEngine {
       confidence: 0.9,
       salience: 0.7,
       toxicity: params.toxicity ?? 'clean',
-      sourceMessageIds: [],
-      reason: 'admin manual insert',
+      sourceMessageIds: params.sourceMessageId ? [params.sourceMessageId] : [],
+      reason: 'manual insert',
     };
     const existing = await this.storage.memoryItems.listActive(params.chatId, 300);
     const dup = findDuplicate(candidate, existing);
@@ -222,8 +231,8 @@ export class LoreEngine {
     return this.storage.memoryItems.listForSubject(chatId, subjectHandle, ['active']);
   }
 
-  topLore(chatId: number, limit = 5): Promise<MemoryItem[]> {
-    return this.storage.memoryItems.listTopLore(chatId, limit);
+  topLore(chatId: number, limit = 5, telegramTopicId: number | null = null): Promise<MemoryItem[]> {
+    return this.storage.memoryItems.listTopLore(chatId, limit, telegramTopicId);
   }
 
   listActive(chatId: number, limit = 200): Promise<MemoryItem[]> {

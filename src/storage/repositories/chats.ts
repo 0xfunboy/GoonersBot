@@ -263,6 +263,18 @@ export class ChatsRepo {
     );
   }
 
+  async setEditorial(
+    chatId: number,
+    options: Pick<ChatDoc, 'quietHours' | 'newsPreferred' | 'newsExcluded'>,
+  ) {
+    await this.col.updateOne({ chatId }, { $set: { ...options, updatedAt: new Date() } });
+  }
+  async setReplyLimit(chatId: number, topic: number | null, limit: number) {
+    const field = 'topicReplyLimits.' + String(topic ?? 'main');
+    if (!limit) await this.col.updateOne({ chatId }, { $unset: { [field]: '' } });
+    else await this.col.updateOne({ chatId }, { $set: { [field]: limit } });
+  }
+
   async getAutopost(chatId: number): Promise<boolean> {
     const doc = await this.col.findOne({ chatId }, { projection: { autopost: 1 } });
     return doc?.autopost ?? false;
@@ -291,7 +303,7 @@ export class ChatsRepo {
   /** Approved, active Telegram chats with autopost enabled. */
   async listForAutopost(
     approvedChatIds: readonly number[],
-  ): Promise<Array<{ chatId: number; language: string }>> {
+  ): Promise<Array<{ chatId: number; language: string; quietHours?: ChatDoc['quietHours'] }>> {
     if (approvedChatIds.length === 0) return [];
     const docs = await this.col
       .find(
@@ -301,16 +313,20 @@ export class ChatsRepo {
           autopost: true,
           telegramMembershipStatus: { $in: ['member', 'administrator'] },
         },
-        { projection: { chatId: 1, language: 1 } },
+        { projection: { chatId: 1, language: 1, quietHours: 1 } },
       )
       .toArray();
-    return docs.map((d) => ({ chatId: d.chatId, language: d.language }));
+    return docs.map((d) => ({
+      chatId: d.chatId,
+      language: d.language,
+      ...(d.quietHours ? { quietHours: d.quietHours } : {}),
+    }));
   }
 
   /** Approved, active Telegram chats with generated-image autopost explicitly enabled. */
   async listForImageAutopost(
     approvedChatIds: readonly number[],
-  ): Promise<Array<{ chatId: number; language: string }>> {
+  ): Promise<Array<{ chatId: number; language: string; quietHours?: ChatDoc['quietHours'] }>> {
     if (approvedChatIds.length === 0) return [];
     const docs = await this.col
       .find(
@@ -320,10 +336,14 @@ export class ChatsRepo {
           imageAutopost: true,
           telegramMembershipStatus: { $in: ['member', 'administrator'] },
         },
-        { projection: { chatId: 1, language: 1 } },
+        { projection: { chatId: 1, language: 1, quietHours: 1 } },
       )
       .toArray();
-    return docs.map((d) => ({ chatId: d.chatId, language: d.language }));
+    return docs.map((d) => ({
+      chatId: d.chatId,
+      language: d.language,
+      ...(d.quietHours ? { quietHours: d.quietHours } : {}),
+    }));
   }
 
   async getNsfwMode(chatId: number, fallback: NsfwMode): Promise<NsfwMode> {

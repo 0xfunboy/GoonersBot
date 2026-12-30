@@ -1,12 +1,22 @@
+import { isConfidentialReply } from './context.js';
 import { Bot } from 'grammy';
 import type { Update } from 'grammy/types';
 import type { AppConfig } from '../config/index.js';
 import type { Services } from '../services/index.js';
 import { commandHandlers } from './handlers/commands/index.js';
+import { transcribeCommand } from './handlers/commands/voice.js';
+import { routeSpeechCaptions } from './speech.js';
+import { SpeechWorker } from './speechJobs.js';
 import { callbackHandlers } from './handlers/callbacks/index.js';
 import { handleMessage } from './handlers/message.js';
 import { runCallback, runCommand, type DispatchDeps } from './dispatch.js';
-import { buildChatContext, buildIncomingMessage, buildPerson, isBotAddressed } from './context.js';
+import {
+  buildChatContext,
+  buildIncomingMessageMetadata,
+  buildPerson,
+  isBotAddressed,
+  scopedReply,
+} from './context.js';
 import { childLogger } from '../utils/logger.js';
 import { runWithGroupPlan } from '../providers/llm/requestContext.js';
 import { aliasesForCommand, menuNameForCommand } from './handlers/commands/aliases.js';
@@ -113,6 +123,7 @@ export async function createBot(config: AppConfig, services: Services): Promise<
   // identity but does not populate Bot.botInfo, causing every replayed update to fail at runtime.
   await bot.init();
   const me = bot.botInfo;
+  const speechWorker = new SpeechWorker(bot.api, me.id, services);
   const botUsername = me.username ?? config.env.BOT_USERNAME.replace(/^@/, '');
   log.info(
     { botUsername, id: me.id, telegramApi: apiRoot ? 'custom' : 'official-cloud' },
@@ -176,6 +187,19 @@ export async function createBot(config: AppConfig, services: Services): Promise<
   // @goonersbot, or in reply to this bot, ensure it targets this bot's canonical username
   // so grammY's command() filter matches it rather than ignoring it as addressed to a foreign bot.
   bot.use(async (ctx, next) => {
+    // Never reintroduce a history-free message through a later Telegram reply or quote.
+    const original = ctx.message?.reply_to_message;
+    if (
+      ctx.message &&
+      original &&
+      (isConfidentialReply(original) ||
+        !(await services.storage.memoryPrivacy.allowsSources(ctx.message.chat.id, [
+          original.message_id,
+        ])))
+    ) {
+      delete ctx.message.reply_to_message;
+      delete ctx.message.quote;
+    }
     const text = ctx.message?.text;
     if (text?.startsWith('/')) {
       const match = text.match(/^\/([a-z0-9_]+)@([a-z0-9_]+)(.*)$/is);
@@ -185,7 +209,7 @@ export async function createBot(config: AppConfig, services: Services): Promise<
         const rest = match[3] ?? '';
         const normalizedTarget = targetUsername.toLowerCase();
         const myUsername = botUsername.toLowerCase();
-        const repliedFrom = ctx.message?.reply_to_message?.from;
+        const repliedFrom = scopedReply(ctx.message)?.from;
         const isRepliedToThisBot =
           Boolean(me.id && repliedFrom?.id === me.id) ||
           repliedFrom?.username?.toLowerCase() === myUsername ||
@@ -216,6 +240,7 @@ export async function createBot(config: AppConfig, services: Services): Promise<
   }
 
   // Register callback handlers (match by action prefix on callback_data).
+  bot.callbackQuery(/^stt_cancel\|[a-f0-9]{32}$/, (ctx) => speechWorker.cancel(ctx));
   for (const spec of callbackHandlers) {
     bot.callbackQuery(new RegExp(`^${spec.action}(\\||$)`), (ctx) => runCallback(ctx, spec, deps));
   }
@@ -252,6 +277,8 @@ export async function createBot(config: AppConfig, services: Services): Promise<
     });
   });
 
+  routeSpeechCaptions(bot, botUsername, (ctx) => runCommand(ctx, transcribeCommand, deps));
+
   // Free-text / media messages (not commands) go to the conversational handler.
   bot.on(
     [
@@ -286,12 +313,19 @@ export async function createBot(config: AppConfig, services: Services): Promise<
         await services.initializeContext(person, context);
         if (
           !(await services.permissions.checkAll(['allowed_user', 'not_banned'], person, context)) ||
-          !(await services.terms.hasAccepted(person.userHandle)) ||
+          !(await services.terms.hasAccepted(person.userHandle, person.telegramId)) ||
           !services.isApproved(person, context)
         ) {
           return;
         }
 
+        if (context.withoutHistory) {
+          await sendResponse(
+            ctx,
+            await localizeResponse(services, context.chatId, { text: 'session_blocked' }),
+          );
+          return;
+        }
         const result = await executeDynamicCapabilityTurn({
           services,
           person,
@@ -337,12 +371,7 @@ export async function createBot(config: AppConfig, services: Services): Promise<
       const addressed = mentioned || replyToBot;
       // Unaddressed traffic stays text-only. It enters inference only when this chat explicitly
       // enabled /autoengage; otherwise it remains free background context.
-      const wantVoice = addressed;
-      const message = await buildIncomingMessage(ctx, {
-        image: addressed,
-        voice: wantVoice,
-        documents: addressed,
-      });
+      const message = buildIncomingMessageMetadata(ctx);
       const autoengageEnabled =
         !addressed && (await services.storage.chats.getAutoengage(context.chatId));
       const hasMediaUrl =
@@ -361,12 +390,15 @@ export async function createBot(config: AppConfig, services: Services): Promise<
         return;
       }
       const plan = await services.planForTurn(person, context);
-      await runWithGroupPlan(plan.id, () =>
-        handleMessage(ctx, person, context, message, {
-          services,
-          env: config.env,
-          botUsername,
-        }),
+      await runWithGroupPlan(
+        plan.id,
+        () =>
+          handleMessage(ctx, person, context, message, {
+            services,
+            env: config.env,
+            botUsername,
+          }),
+        { chatId: context.chatId },
       );
     },
   );
@@ -427,13 +459,14 @@ export async function createBot(config: AppConfig, services: Services): Promise<
     start: async () => {
       log.info({ ownerId: processor.ownerId }, 'starting durable Telegram long-polling');
       await processor.start();
+      speechWorker.start();
       poller.start();
     },
     stop: async () => {
       // Stop intake first so the drain has a fixed upper bound. This runner intentionally does not
       // call bot.stop(): grammY's own polling loop was never started.
       await poller.stop();
-      await processor.stop();
+      await Promise.all([processor.stop(), speechWorker.stop()]);
     },
   };
 }

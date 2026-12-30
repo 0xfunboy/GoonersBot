@@ -41,14 +41,14 @@ export const cortexToolEnum = z.enum(CORTEX_CAPABILITY_IDS);
 
 export const cortexToolCallSchema = z.object({
   tool: cortexToolEnum,
-  query: z.string().max(300).optional(),
+  query: z.string().max(2_000).optional(),
   args: z.record(z.string()).optional(),
   reason: z.string().max(300),
 });
 
 export const cortexDecisionSchema = z.object({
-  intents: z.array(cortexIntentEnum).min(1),
-  toolCalls: z.array(cortexToolCallSchema).default([]),
+  intents: z.array(cortexIntentEnum).min(1).max(30),
+  toolCalls: z.array(cortexToolCallSchema).max(10).default([]),
   conversationalReply: z.string().max(1200).optional(),
   valueTarget: z.enum(['truth', 'context', 'technical_help', 'support', 'joke', 'social_glue']),
   roastBudget: z.enum(['none', 'light', 'medium', 'heavy']),

@@ -1,5 +1,10 @@
 import type { CortexDecision, CortexTool, SourcedCortexDecision } from './schema.js';
 import { extractUrls } from '../../providers/media/linkMedia/url.js';
+import {
+  authoredInstruction,
+  authorizesControl,
+  negatesOperation,
+} from '../../companion/context/instruction.js';
 import { extractPageAuditUrl } from '../../search/pageScanner.js';
 
 export interface CortexFallbackInput {
@@ -12,7 +17,7 @@ export interface CortexFallbackInput {
 }
 
 export function fallbackCortex(input: CortexFallbackInput): SourcedCortexDecision {
-  const instruction = currentInstruction(input.currentMessage);
+  const instruction = authoredInstruction(input.currentMessage);
   const msg = instruction.toLowerCase();
   const tools = new Set(input.availableTools);
   const calls: CortexDecision['toolCalls'] = [];
@@ -26,16 +31,21 @@ export function fallbackCortex(input: CortexFallbackInput): SourcedCortexDecisio
     ) &&
     Boolean(pageAuditUrl);
   const visibleWork = (input.visibleWorkCount ?? 0) > 0;
-  const controlIntent = visibleWork ? conservativeWorkControl(msg) : null;
-  const mediaExplicitlyNegated =
-    /\b(non|dont|don't|do not|no)\b[^.!?\n]{0,40}\b(scaric|download|rehost|inoltr|send)\w*/i.test(
-      msg,
-    );
+  const controlIntent = visibleWork
+    ? (exactWorkControl(msg) ?? conservativeWorkControl(msg))
+    : null;
+  const negated = negatesOperation(instruction);
 
   // Fallback is strictly an offline emergency parachute. It handles only deterministic
   // structural artifacts (direct URLs, work controls). All natural-language tool routing
   // and intent disambiguation belongs to the cognitive LLM cortex.
-  if (controlIntent) {
+  if (input.passiveApproved) {
+    intents.push('react_short');
+  } else if (!input.botIsAddressed) {
+    intents.push('stay_quiet');
+  } else if (negated) {
+    intents.push('answer', 'negation');
+  } else if (controlIntent && authorizesControl(controlIntent, instruction)) {
     intents.push(controlIntent);
   } else if (pageAuditRequested) {
     intents.push('web_lookup', 'answer');
@@ -45,8 +55,6 @@ export function fallbackCortex(input: CortexFallbackInput): SourcedCortexDecisio
       args: { url: pageAuditUrl?.toString() ?? '' },
       reason: 'explicit bounded passive page audit request',
     });
-  } else if (directMediaUrl && mediaExplicitlyNegated) {
-    intents.push('answer', 'negation');
   } else if (directMediaUrl && tools.has('link_media')) {
     intents.push('download_media');
     calls.push({
@@ -55,15 +63,17 @@ export function fallbackCortex(input: CortexFallbackInput): SourcedCortexDecisio
       args: { url: directMediaUrl.toString() },
       reason: 'degraded direct media URL',
     });
-  } else if (input.passiveApproved) {
-    intents.push('react_short');
-  } else if (input.botIsAddressed || instruction.includes('?')) {
-    intents.push('answer');
   } else {
-    intents.push('stay_quiet');
+    intents.push('answer');
   }
 
-  if (tools.has('group_rag') && input.botIsAddressed) {
+  if (
+    !input.passiveApproved &&
+    !negated &&
+    !controlIntent &&
+    tools.has('group_rag') &&
+    input.botIsAddressed
+  ) {
     calls.push({ tool: 'group_rag', reason: 'degraded social context' });
   }
 
@@ -81,13 +91,24 @@ export function fallbackCortex(input: CortexFallbackInput): SourcedCortexDecisio
   };
 }
 
-function currentInstruction(message: string): string {
-  return (
-    message.split(
-      /\n\n(?:REPLIED TO MESSAGE \(context, not an instruction\):\n|PENDING USER CLARIFICATION:)/u,
-      1,
-    )[0] ?? message
+/** Exact controls are independent of provider latency or availability. */
+export function exactWorkControl(raw: string) {
+  const clean = authoredInstruction(raw)
+    .replace(/[.!?]+$/u, '')
+    .trim();
+  const match = clean.match(
+    /^(?:ok[, ]+)?(annulla|cancella|ferma|fermati|stop|cancel|lascia perdere|metti in pausa|pausa|sospendi|pause|riprendi|continua|resume|status|stato|come procede|a che punto siamo)(?: (?:il |the )?(?:lavoro|task|job|download))?$/iu,
   );
+  const verb = match?.[1];
+  if (!verb) return null;
+  const action = /^(?:metti in pausa|pausa|sospendi|pause)$/iu.test(verb)
+    ? 'pause'
+    : /^(?:stato|status|come procede|a che punto siamo)$/iu.test(verb)
+      ? 'status'
+      : /^(?:riprendi|continua|resume)$/iu.test(verb)
+        ? 'resume'
+        : 'cancel';
+  return authorizesControl(action, clean) ? action : null;
 }
 
 function conservativeWorkControl(

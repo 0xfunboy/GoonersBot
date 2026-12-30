@@ -43,10 +43,10 @@ describe('Next-Level GoonerBot Features', () => {
       const results = await engine.search('cyberpunk');
 
       expect(results).toHaveLength(1);
-      expect(results[0].title).toBe('Civitai: Cyberpunk LoRA (LORA)');
-      expect(results[0].url).toBe('https://civitai.com/models/12345');
-      expect(results[0].content).toContain('[CIVITAI LORA]');
-      expect(results[0].content).toContain('Triggers: cyber_neon, glow_suit');
+      expect(results[0]?.title).toBe('Civitai: Cyberpunk LoRA (LORA)');
+      expect(results[0]?.url).toBe('https://civitai.com/models/12345');
+      expect(results[0]?.content).toContain('[CIVITAI LORA]');
+      expect(results[0]?.content).toContain('Triggers: cyber_neon, glow_suit');
     });
 
     it('ArXivEngine parses XML Atom feed and formats paper citations', async () => {
@@ -71,10 +71,10 @@ describe('Next-Level GoonerBot Features', () => {
       const results = await engine.search('transformer');
 
       expect(results).toHaveLength(1);
-      expect(results[0].title).toBe('ArXiv: Attention Is Still What You Need');
-      expect(results[0].url).toBe('https://arxiv.org/abs/2403.12345');
-      expect(results[0].content).toContain('[ARXIV PAPER]');
-      expect(results[0].content).toContain('Alice Smith, Bob Jones (2024)');
+      expect(results[0]?.title).toBe('ArXiv: Attention Is Still What You Need');
+      expect(results[0]?.url).toBe('https://arxiv.org/abs/2403.12345');
+      expect(results[0]?.content).toContain('[ARXIV PAPER]');
+      expect(results[0]?.content).toContain('Alice Smith, Bob Jones (2024)');
     });
 
     it('CryptoEngine parses spot tickers and formats 24h stats', async () => {
@@ -97,10 +97,10 @@ describe('Next-Level GoonerBot Features', () => {
       const results = await engine.search('bitcoin');
 
       expect(results).toHaveLength(1);
-      expect(results[0].title).toContain('BTC/USDT');
-      expect(results[0].content).toContain('[CRYPTO TICKER]');
-      expect(results[0].content).toContain('spot price: $85,200.50');
-      expect(results[0].content).toContain('+4.28%');
+      expect(results[0]?.title).toContain('BTC/USDT');
+      expect(results[0]?.content).toContain('[CRYPTO TICKER]');
+      expect(results[0]?.content).toContain('spot price: $85,200.50');
+      expect(results[0]?.content).toContain('+4.28%');
     });
 
     it('NativeMetaSearch routes queries to matching specialized engines', async () => {
@@ -127,7 +127,7 @@ describe('Next-Level GoonerBot Features', () => {
       const res = await meta.search('flux lora checkpoint');
       expect(res).not.toBeNull();
       expect(civitaiMock.search).toHaveBeenCalled();
-      expect(res?.results[0].url).toBe('https://civitai.com/models/111');
+      expect(res?.results[0]?.url).toBe('https://civitai.com/models/111');
     });
   });
 
@@ -155,11 +155,11 @@ describe('Next-Level GoonerBot Features', () => {
     it('builds multi-row playground keyboard', () => {
       const rows = buildImagePlaygroundRows('test1234');
       expect(rows).toHaveLength(2);
-      expect(rows[0][0].text).toContain('Altro Stile');
-      expect(rows[0][0].callback_data).toBe('sample_style|test1234');
-      expect(rows[0][1].text).toContain('Remix');
-      expect(rows[1][0].text).toContain('16:9');
-      expect(rows[1][0].callback_data).toBe('sample_ratio|16:9|test1234');
+      expect(rows[0]?.[0]?.text).toContain('Altro Stile');
+      expect(rows[0]?.[0]?.callback_data).toBe('sample_style|test1234');
+      expect(rows[0]?.[1]?.text).toContain('Remix');
+      expect(rows[1]?.[0]?.text).toContain('16:9');
+      expect(rows[1]?.[0]?.callback_data).toBe('sample_ratio|16:9|test1234');
     });
   });
 
@@ -193,6 +193,8 @@ describe('Next-Level GoonerBot Features', () => {
           facets: [
             {
               kind: 'goal',
+              id: 'goal1',
+              normalizedKey: 'esame_universita',
               key: 'esame_universita',
               value: 'dare analisi 1 giovedì',
               normalizedValue: 'dare analisi 1 giovedi',
@@ -213,6 +215,7 @@ describe('Next-Level GoonerBot Features', () => {
 
       const chatState: ChatSocialState = {
         chatId: 1001,
+        createdAt: now,
         relationships: [],
         runningJokes: [],
         norms: [],
@@ -221,8 +224,8 @@ describe('Next-Level GoonerBot Features', () => {
       };
 
       const ctx = buildSocialContext(profiles, chatState, { now });
-      expect(ctx.members[0].daysInactive).toBeGreaterThanOrEqual(4);
-      expect(ctx.members[0].pendingThread).toContain('esame_universita: dare analisi 1 giovedì');
+      expect(ctx.members[0]?.daysInactive).toBeGreaterThanOrEqual(4);
+      expect(ctx.members[0]?.pendingThread).toContain('esame_universita: dare analisi 1 giovedì');
 
       const rendered = renderSocialContext(ctx);
       expect(rendered).toContain('RETURNED after 4d absence');

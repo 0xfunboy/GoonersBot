@@ -1,4 +1,4 @@
-import type { Db } from 'mongodb';
+import { ObjectId, type Db } from 'mongodb';
 import { describe, expect, it, vi } from 'vitest';
 import { Storage } from '../src/storage/index.js';
 import { ChatsRepo } from '../src/storage/repositories/chats.js';
@@ -11,6 +11,7 @@ describe('storage migration compatibility', () => {
   it('resumes a partial legacy-fact migration and never resurrects an existing expired item', async () => {
     const facts = [
       {
+        _id: new ObjectId(),
         chatId: -100,
         userHandle: '@alice',
         fact: 'Alice monta video',
@@ -18,6 +19,7 @@ describe('storage migration compatibility', () => {
         createdAt: new Date('2025-01-01T00:00:00Z'),
       },
       {
+        _id: new ObjectId(),
         chatId: -100,
         userHandle: '@bob',
         fact: 'Bob usa Blender',
@@ -39,10 +41,22 @@ describe('storage migration compatibility', () => {
       memories.push(doc);
       return { insertedId: 'new-memory' };
     });
+    let checkpoint: ObjectId | undefined;
     const db = {
       collection(name: string) {
+        if (name === 'maintenance_checkpoints')
+          return {
+            findOne: async () => ({ after: checkpoint }),
+            updateOne: async (_: unknown, row: { $max: { after: ObjectId } }) => {
+              checkpoint = row.$max.after;
+            },
+          };
         if (name === 'facts') {
-          return { find: () => ({ toArray: async () => facts }) };
+          return {
+            find: (q: { _id?: { $gt: ObjectId } }) => ({
+              sort: () => ({ limit: () => ({ toArray: async () => (q._id ? [] : facts) }) }),
+            }),
+          };
         }
         if (name === 'memory_items') {
           return {

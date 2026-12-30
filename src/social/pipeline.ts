@@ -34,6 +34,7 @@ export class SocialLearningPipeline {
     language: string;
     eligibleSourceMessageIds?: number[];
     skipLlm?: boolean;
+    beforeCommit?: () => Promise<void>;
   }): Promise<SocialLearningResult> {
     const previous = this.chatQueues.get(params.chatId) ?? Promise.resolve();
     let release: (() => void) | undefined;
@@ -60,6 +61,7 @@ export class SocialLearningPipeline {
     language: string;
     eligibleSourceMessageIds?: number[];
     skipLlm?: boolean;
+    beforeCommit?: () => Promise<void>;
   }): Promise<SocialLearningResult> {
     const focusHandles = [
       ...new Set(
@@ -95,6 +97,7 @@ export class SocialLearningPipeline {
         : {}),
       ...(params.skipLlm ? { skipLlm: true } : {}),
     });
+    await params.beforeCommit?.();
     const result = await this.engine.observeBatch(params.chatId, extraction.observations);
     return {
       proposed: extraction.observations.length,

@@ -284,7 +284,11 @@ describe('social client capability boundary', () => {
   });
 
   it('rejects inline secrets in write arrays and freezes a detached safe input snapshot', async () => {
-    const executeWrite = vi.fn(async () => ({ postId: 'post:safe' }));
+    const executeWrite = vi.fn(
+      async (_input: Parameters<SocialWriteAdapter['executeWrite']>[0]) => ({
+        postId: 'post:safe',
+      }),
+    );
     const { instance } = gateway({
       policy: allowedPolicy({
         write: {

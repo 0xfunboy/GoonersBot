@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { GroundingService } from '../src/search/groundingService.js';
 import type { WebSearchProvider } from '../src/search/types.js';
 import type { MediaProcessor } from '../src/providers/media/index.js';
+import type { PageScanner } from '../src/search/pageScanner.js';
 
 function webStub(enabled: boolean, results = 2): WebSearchProvider {
   return {
@@ -48,6 +49,34 @@ describe('GroundingService gating', () => {
 });
 
 describe('GroundingService fetching', () => {
+  it('keeps titles and snippets outside the verified sources list on unreadable pages', async () => {
+    const scan = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('unreadable'))
+      .mockResolvedValueOnce([
+        { title: 'Only title', text: 'Only title', url: 'https://site0.com/p' },
+        {
+          title: 'Opened page',
+          text: 'Only the first paragraph is available.',
+          url: 'https://final.example/entry',
+          requestedUrl: 'https://site1.com/p',
+          inspectedAt: '2026-12-29T20:00:00Z',
+          extraction: 'html',
+          truncated: true,
+        },
+      ]);
+    const g = new GroundingService(webStub(true), mediaStub('x'), cfg, {
+      scan,
+    } as unknown as PageScanner);
+    const unavailable = await g.groundWeb('example');
+    expect(unavailable?.sources).toEqual([]);
+    expect(unavailable?.block).toContain('No readable page body');
+    const mixed = await g.groundWeb('example');
+    expect(mixed?.sources).toEqual(['https://final.example/entry']);
+    expect(mixed?.block).toContain('[source:1] Opened page https://final.example/entry');
+    expect(mixed?.block).toContain('truncated=yes');
+    expect(mixed?.block).not.toContain('Only title');
+  });
   it('grounds an image via vision identify + web search', async () => {
     const g = new GroundingService(webStub(true), mediaStub('Naruto Uzumaki anime'), cfg);
     const res = await g.groundImage({

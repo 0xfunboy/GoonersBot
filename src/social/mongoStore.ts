@@ -103,47 +103,42 @@ export class MongoSocialProfileStore implements SocialProfileStore {
 
   /** Forget the other derived facets supported by the same erased human evidence. */
   async forgetSource(chatId: number, sourceMessageId: number): Promise<void> {
-    await this.members.updateMany({ chatId, 'facets.sourceMessageIds': sourceMessageId }, [
-      {
-        $set: {
-          facets: {
-            $filter: {
-              input: '$facets',
-              as: 'facet',
-              cond: {
-                $eq: [
-                  { $in: [sourceMessageId, { $ifNull: ['$$facet.sourceMessageIds', []] }] },
-                  false,
-                ],
+    return this.forgetSources(chatId, [sourceMessageId]);
+  }
+
+  async forgetSources(chatId: number, sourceIds: number[]): Promise<void> {
+    if (!sourceIds.length) return;
+    const remove = (field: string) => ({
+      $filter: {
+        input: { $ifNull: ['$' + field, []] },
+        as: 'entry',
+        cond: {
+          $eq: [
+            {
+              $size: {
+                $setIntersection: [sourceIds, { $ifNull: ['$$entry.sourceMessageIds', []] }],
               },
             },
-          },
-          version: { $add: ['$version', 1] },
-          updatedAt: new Date(),
+            0,
+          ],
         },
       },
+    });
+    const stamp = { version: { $add: [{ $ifNull: ['$version', 0] }, 1] }, updatedAt: new Date() };
+    await this.members.updateMany({ chatId, 'facets.sourceMessageIds': { $in: sourceIds } }, [
+      { $set: { facets: remove('facets'), ...stamp } },
     ]);
     const fields = ['relationships', 'runningJokes', 'norms'];
-    const set = Object.fromEntries(
-      fields.map((field) => [
-        field,
-        {
-          $filter: {
-            input: { $ifNull: [`$${field}`, []] },
-            as: 'entry',
-            cond: {
-              $eq: [
-                { $in: [sourceMessageId, { $ifNull: ['$$entry.sourceMessageIds', []] }] },
-                false,
-              ],
-            },
-          },
-        },
-      ]),
-    );
     await this.chats.updateMany(
-      { chatId, $or: fields.map((field) => ({ [`${field}.sourceMessageIds`]: sourceMessageId })) },
-      [{ $set: { ...set, version: { $add: ['$version', 1] }, updatedAt: new Date() } }],
+      {
+        chatId,
+        $or: fields.map((field) => ({ [field + '.sourceMessageIds']: { $in: sourceIds } })),
+      },
+      [
+        {
+          $set: { ...Object.fromEntries(fields.map((field) => [field, remove(field)])), ...stamp },
+        },
+      ],
     );
   }
 
@@ -156,13 +151,16 @@ export class MongoSocialProfileStore implements SocialProfileStore {
    */
   async deleteByHandleEverywhere(
     handle: string,
+    actorId?: number,
   ): Promise<{ membersDeleted: number; chatStatesUpdated: number }> {
     const normalizedHandle = normalizeSocialHandle(handle);
     if (!normalizedHandle) return { membersDeleted: 0, chatStatesUpdated: 0 };
 
+    const owner = actorId ? { telegramId: { $in: [actorId, null] } } : {};
     const linkedProfiles = await this.members
       .find(
         {
+          ...owner,
           $or: [{ handle: normalizedHandle }, { aliases: normalizedHandle }],
         },
         {
@@ -186,6 +184,7 @@ export class MongoSocialProfileStore implements SocialProfileStore {
 
     const membersResult = await this.members.deleteMany(
       {
+        ...owner,
         $or: [{ handle: { $in: handles } }, { aliases: { $in: handles } }],
       },
       { collation: { locale: 'en', strength: 2 } },

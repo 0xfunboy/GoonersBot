@@ -2,13 +2,14 @@ import type { ChatContext, Person } from '../domain/types.js';
 import type { Storage } from '../storage/index.js';
 import { childLogger } from '../utils/logger.js';
 
+import { actorKey } from '../utils/handles.js';
 const log = childLogger('permissions');
 
 /**
  * Permission primitives, ported from the original auth.py permission classes:
- * - allowed_user : ALLOWED_HANDLES is null (unrestricted) or handle is listed
+ * - allowed_user : unrestricted or immutable Telegram ID is listed
  * - group_admin  : the user is an admin of the current chat (private chat => always admin)
- * - bot_admin    : bootstrap ADMIN_HANDLES root OR a Mongo-backed runtime grant by Telegram user ID
+ * - bot_admin    : bootstrap ADMIN_TELEGRAM_IDS root OR a Mongo-backed runtime grant by Telegram user ID
  * - learn_admin  : bot_admin OR an immutable local-development Telegram user ID
  * - admin        : group_admin OR bot_admin (so root/runtime operators can control the bot anywhere,
  *                  even without being a group admin). Used for control commands.
@@ -32,30 +33,44 @@ export class PermissionService {
     private readonly allowedHandles: string[] | null,
     private readonly adminHandles: string[] | null,
     private readonly localDevelopmentAdminIds: readonly number[] = [],
+    private readonly rootIds: readonly number[] = [],
+    private readonly allowedIds: readonly number[] = [],
   ) {}
 
   /** Load id-based runtime grants before Telegram starts accepting updates. */
   async initialize(): Promise<void> {
+    if (this.adminHandles?.length && !this.rootIds.length) {
+      log.error(
+        'Root grants disabled until ADMIN_TELEGRAM_IDS is configured. Run the identity migration report.',
+      );
+    }
+    if (this.allowedHandles?.length && !this.allowedIds.length) {
+      log.error(
+        'Legacy allowlist is restricted to administrators until ALLOWED_TELEGRAM_IDS is configured.',
+      );
+    }
     this.runtimeAdminIds.clear();
     for (const admin of await this.storage.botAdmins.list()) {
       this.runtimeAdminIds.add(admin.telegramId);
     }
   }
 
-  isAllowed(handle: string): boolean {
-    return this.allowedHandles === null || this.allowedHandles.includes(handle);
-  }
-
-  /** Bootstrap/root admins remain configured by handle and cannot be revoked from Telegram. */
-  isRootAdmin(handle: string): boolean {
-    const normalized = handle.toLowerCase();
-    return this.adminHandles?.some((candidate) => candidate.toLowerCase() === normalized) ?? false;
-  }
-
-  /** Runtime authority is id-based; the optional handle only covers bootstrap admins. */
-  isBotAdmin(handle: string, telegramId?: number): boolean {
+  isAllowed(person: Person): boolean {
     return (
-      this.isRootAdmin(handle) || (telegramId !== undefined && this.runtimeAdminIds.has(telegramId))
+      (!this.allowedHandles?.length && !this.allowedIds.length) ||
+      this.allowedIds.includes(person.telegramId) ||
+      this.isBotAdminPerson(person)
+    );
+  }
+
+  isRootAdmin(telegramId: number): boolean {
+    return this.rootIds.includes(telegramId);
+  }
+
+  isBotAdmin(_handle: string, telegramId?: number): boolean {
+    return (
+      telegramId !== undefined &&
+      (this.isRootAdmin(telegramId) || this.runtimeAdminIds.has(telegramId))
     );
   }
 
@@ -64,7 +79,7 @@ export class PermissionService {
   }
 
   async grantBotAdmin(target: Person, grantedBy: Person): Promise<'root' | 'existing' | 'granted'> {
-    if (this.isRootAdmin(target.userHandle)) return 'root';
+    if (this.isRootAdmin(target.telegramId)) return 'root';
     if (this.runtimeAdminIds.has(target.telegramId)) {
       await this.storage.botAdmins.refreshIdentity(target);
       return 'existing';
@@ -75,7 +90,7 @@ export class PermissionService {
   }
 
   async revokeBotAdmin(target: Person): Promise<'root' | 'missing' | 'revoked'> {
-    if (this.isRootAdmin(target.userHandle)) return 'root';
+    if (this.isRootAdmin(target.telegramId)) return 'root';
     if (!this.runtimeAdminIds.has(target.telegramId)) return 'missing';
     await this.storage.botAdmins.revoke(target.telegramId);
     this.runtimeAdminIds.delete(target.telegramId);
@@ -92,14 +107,14 @@ export class PermissionService {
     await this.storage.botAdmins.refreshIdentity(person);
   }
 
-  isBanned(handle: string): Promise<boolean> {
-    return this.storage.bans.isBanned(handle);
+  async isBanned(person: Person): Promise<boolean> {
+    return this.storage.bans.isBanned(actorKey(person.telegramId));
   }
 
   async check(permission: Permission, person: Person, context: ChatContext): Promise<boolean> {
     switch (permission) {
       case 'allowed_user':
-        return this.isAllowed(person.userHandle);
+        return this.isAllowed(person);
       case 'group_admin':
         return context.isGroupAdmin;
       case 'bot_admin':
@@ -111,7 +126,7 @@ export class PermissionService {
       case 'admin':
         return context.isGroupAdmin || this.isBotAdminPerson(person);
       case 'not_banned':
-        return !(await this.isBanned(person.userHandle));
+        return !(await this.isBanned(person));
       default: {
         const exhaustive: never = permission;
         throw new Error(`unknown permission: ${String(exhaustive)}`);
@@ -127,10 +142,7 @@ export class PermissionService {
   ): Promise<boolean> {
     for (const permission of permissions) {
       if (!(await this.check(permission, person, context))) {
-        log.info(
-          { handle: person.userHandle, chatId: context.chatId, permission },
-          'permission denied',
-        );
+        log.info({ permission }, 'permission denied');
         return false;
       }
     }

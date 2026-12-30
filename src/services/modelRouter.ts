@@ -43,12 +43,19 @@ const BUILTIN_LEXICON = [
   // Italian/Spanish adult conversation: smart mode should follow an openly sexual discussion
   // without forcing it back through the more sanitized default model.
   'sesso',
-  'sessual',
+  'sessuale',
+  'sessuali',
+  'sessualmente',
+  'sexualidad',
+  'sexuales',
   'sexo',
-  'eccit',
-  'arrapat',
+  'eccitazione',
+  'eccitato',
+  'eccitata',
+  'arrapato',
+  'arrapata',
   'scopare',
-  'scopat',
+  'scopata',
   'pompino',
   'fellatio',
   'cunnilingus',
@@ -61,6 +68,10 @@ const BUILTIN_LEXICON = [
   'nudes',
   'naked',
   'porn',
+  'porno',
+  'pornography',
+  'pornografia',
+  'pornografía',
   'erotic',
   'erotica',
   'lewd',
@@ -68,7 +79,11 @@ const BUILTIN_LEXICON = [
   'fetish',
   'bdsm',
   'orgasm',
-  'masturbat',
+  'orgasmo',
+  'orgasmi',
+  'masturbation',
+  'masturbazione',
+  'masturbación',
   'cum',
   'blowjob',
   'handjob',
@@ -118,7 +133,13 @@ export class ModelRouter {
       .map((t) => t.trim().toLowerCase())
       .filter((t) => t.length > 0);
     const terms = [...new Set([...BUILTIN_LEXICON, ...extra])].map(escapeRegex);
-    this.lexicon = terms.length > 0 ? new RegExp(`\\b(${terms.join('|')})`, 'i') : null;
+    this.lexicon =
+      terms.length > 0
+        ? new RegExp(
+            `(?<![\\p{L}\\p{M}\\p{N}_])(?:${terms.join('|')})(?![\\p{L}\\p{M}\\p{N}_])`,
+            'iu',
+          )
+        : null;
     if (cfg.nsfwModel) {
       log.info(
         { nsfwModel: cfg.nsfwModel, refusalFallback: cfg.refusalFallback },

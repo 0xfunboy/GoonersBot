@@ -79,7 +79,7 @@ describe('multi-action agent orchestration', () => {
 
   it('rejects cyclic plans before executing a tool', () => {
     const cyclic = multiActionPlan();
-    cyclic.actions[0] = { ...cyclic.actions[0]!, dependsOn: ['make_poster'] };
+    Object.assign(cyclic.actions[0]!, { dependsOn: ['make_poster'] });
     expect(() => validateActionPlan(cyclic, definitions)).toThrow(/cycle/i);
   });
 

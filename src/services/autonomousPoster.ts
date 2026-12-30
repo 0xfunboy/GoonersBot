@@ -1,3 +1,5 @@
+import { editorialCandidates } from '../news/preferences.js';
+import { randomUUID } from 'node:crypto';
 import type { AppConfig } from '../config/index.js';
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
@@ -35,7 +37,36 @@ function trimToSentence(text: string, maxChars: number): string {
   return (lastSpace > 0 ? slice.slice(0, lastSpace) : slice).trim();
 }
 
+export interface PostDelivery {
+  begin(): Promise<boolean>;
+  sent(messageId: number, telegramTopicId?: number | null): Promise<void>;
+  release(dispatched: boolean): Promise<void>;
+}
+
+export async function publishOnce<T extends { message_id: number; message_thread_id?: number }>(
+  delivery: PostDelivery | undefined,
+  send: () => Promise<T | undefined>,
+) {
+  if (delivery && !(await delivery.begin())) return;
+  let result: T | undefined;
+  try {
+    result = await send();
+  } catch (error) {
+    const code =
+      error && typeof error === 'object' && 'error_code' in error ? error.error_code : undefined;
+    if (typeof code === 'number' && code >= 400 && code < 500) await delivery?.release(true);
+    throw error;
+  }
+  if (result?.message_id && delivery) {
+    await delivery
+      .sent(result.message_id, result.message_thread_id ?? null)
+      .catch(() => log.error('news receipt unavailable, automatic resend blocked'));
+  }
+  return result;
+}
+
 export interface AutoPost {
+  delivery?: PostDelivery;
   text: string;
   imageBuffer?: Buffer;
   link?: string;
@@ -80,7 +111,7 @@ export class AutonomousPoster {
     const news = await this.newsPost(language, context);
     if (news) return news;
     // if news failed but images are on and we didn't already try them, fall back to an image
-    if (!wantImage && this.images.enabled) {
+    if (!prefer && !wantImage && this.images.enabled) {
       return this.imagePost(language, context);
     }
     return null;
@@ -116,9 +147,34 @@ export class AutonomousPoster {
       return null;
     }
     const profile = await this.newsProfile(context);
-    const candidates = await this.news.ranked(profile);
-    const item = await this.pickCuratedUnseenNews(candidates, context?.chatId);
+    const settings =
+      context?.chatId !== undefined ? await this.storage.chats?.get?.(context.chatId) : null;
+    const ranked = await this.news.ranked({
+      ...profile,
+      dynamicTerms: [...(settings?.newsPreferred ?? []), ...profile.dynamicTerms],
+    });
+    const candidates = editorialCandidates(ranked, settings?.newsExcluded);
+    const chatId = context?.chatId;
+    const ticket = randomUUID();
+    const item = await this.pickCuratedUnseenNews(candidates, ticket, chatId);
     if (!item) return null;
+    const key = `news:${normalizeNewsKey(item.link || item.title)}`;
+    const history = this.storage.autopostHistory;
+    const delivery: PostDelivery | undefined =
+      chatId === undefined
+        ? undefined
+        : {
+            begin: () => history.begin(chatId, key, ticket),
+            sent: (messageId, telegramTopicId) =>
+              history.sent(
+                chatId,
+                key,
+                ticket,
+                messageId,
+                telegramTopicId === undefined ? undefined : { telegramTopicId, title: item.title },
+              ),
+            release: (dispatched) => history.release(chatId, key, ticket, dispatched),
+          };
     log.info(
       {
         chatId: context?.chatId,
@@ -147,16 +203,20 @@ export class AutonomousPoster {
         `LINK to paste inline: ${item.link}`,
       600,
     );
-    if (!comment) return null;
+    if (!comment) {
+      await delivery?.release(false);
+      return null;
+    }
     // the model should weave the link in; if it didn't, append it as a fallback so it is never lost
     const text = item.link && !comment.includes(item.link) ? `${comment}\n\n${item.link}` : comment;
-    const post: AutoPost = { text };
+    const post: AutoPost = { text, ...(delivery ? { delivery } : {}) };
     if (item.link) post.link = item.link;
     return post;
   }
 
   private async pickCuratedUnseenNews(
     candidates: RankedNewsItem[],
+    ticket: string,
     chatId?: number,
   ): Promise<RankedNewsItem | null> {
     let pool = candidates.slice(0, 12);
@@ -169,12 +229,12 @@ export class AutonomousPoster {
       if (curated.decision === 'pick') {
         const picked = pool[curated.index]!;
         const key = `news:${normalizeNewsKey(picked.link || picked.title)}`;
-        if (await this.reserve(chatId, 'news', key)) return picked;
+        if (await this.reserve(chatId, 'news', key, ticket)) return picked;
         pool = pool.filter((_, idx) => idx !== curated.index);
         continue;
       }
       // Provider error fallback: pick first unseen pre-filtered ranked item.
-      return this.pickUnseenNews(pool, chatId);
+      return this.pickUnseenNews(pool, ticket, chatId);
     }
     return null;
   }
@@ -231,11 +291,12 @@ export class AutonomousPoster {
 
   private async pickUnseenNews(
     candidates: Awaited<ReturnType<NewsService['ranked']>>,
+    ticket: string,
     chatId?: number,
   ): Promise<Awaited<ReturnType<NewsService['ranked']>>[number] | null> {
     for (const item of candidates.slice(0, 12)) {
       const key = `news:${normalizeNewsKey(item.link || item.title)}`;
-      if (await this.reserve(chatId, 'news', key)) return item;
+      if (await this.reserve(chatId, 'news', key, ticket)) return item;
     }
     return null;
   }
@@ -244,10 +305,11 @@ export class AutonomousPoster {
     chatId: number | undefined,
     kind: 'news' | 'image',
     key: string,
+    ticket?: string,
   ): Promise<boolean> {
     if (chatId === undefined) return true;
     try {
-      return await this.storage.autopostHistory.reserve(chatId, kind, key);
+      return await this.storage.autopostHistory.reserve(chatId, kind, key, ticket);
     } catch (err) {
       log.warn({ err, chatId, kind }, 'autopost dedupe reservation failed');
       return false;
@@ -263,7 +325,7 @@ export class AutonomousPoster {
     }
     try {
       const [messages, lore] = await Promise.all([
-        this.storage.messages.getRecent(context.chatId, 80),
+        this.storage.messages.getRecent(context.chatId, 80, null),
         this.lore.topLore(context.chatId, 12),
       ]);
       const dynamicTerms = messages

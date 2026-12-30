@@ -1,4 +1,4 @@
-import { MongoServerError, type Db } from 'mongodb';
+import { MongoServerError, type Db, type ObjectId } from 'mongodb';
 import type { Env } from '../config/env.js';
 import { childLogger } from '../utils/logger.js';
 import { connectMongo, type MongoConnection } from './mongo.js';
@@ -36,6 +36,8 @@ import { BotAdminsRepo } from './repositories/botAdmins.js';
 import { EmailsRepo } from './repositories/emails.js';
 import { MongoSocialProfileStore } from '../social/mongoStore.js';
 import { UpdateInboxRepo } from './repositories/updateInbox.js';
+import { ProjectsRepo } from './repositories/projects.js';
+import { SpeechJobsRepo } from './repositories/speechJobs.js';
 import { CompanionTaskRepository } from '../companion/tasks/repository.js';
 import { ReminderService, type ReminderServiceOptions } from '../companion/workflows/index.js';
 import { WorkflowTickCoordinator } from '../companion/workflows/index.js';
@@ -91,6 +93,8 @@ export class Storage {
   readonly socialProfiles: MongoSocialProfileStore;
   /** Durable Telegram ingress receipts used for deduplication and crash recovery. */
   readonly updateInbox: UpdateInboxRepo;
+  readonly projects: ProjectsRepo;
+  readonly speechJobs: SpeechJobsRepo;
   readonly companionTasks: CompanionTaskRepository;
   readonly companionMemory: CompanionMemoryService;
   readonly memoryPrivacy: MemoryPrivacyGuard;
@@ -109,14 +113,15 @@ export class Storage {
     this.chatMembers = new ChatMembersRepo(db);
     this.modes = new ModesRepo(db);
     this.facts = new FactsRepo(db);
+    this.terms = new TermsRepo(db);
     this.messages = new MessagesRepo(
       db,
       env.MAX_STORED_MESSAGES_PER_CHAT,
       env.MESSAGE_HISTORY_RETENTION_DAYS,
+      this.terms,
     );
     this.usage = new UsageRepo(db, env.DEFAULT_USAGE_LIMIT);
     this.bans = new BansRepo(db);
-    this.terms = new TermsRepo(db);
     this.media = new MediaRepo(db);
     this.jobs = new JobsRepo(db);
     this.memoryPrivacy = new MemoryPrivacyGuard(db);
@@ -143,6 +148,8 @@ export class Storage {
     this.emails = new EmailsRepo(db);
     this.socialProfiles = new MongoSocialProfileStore(db, this.memoryPrivacy);
     this.updateInbox = new UpdateInboxRepo(db);
+    this.projects = new ProjectsRepo(db, this.terms);
+    this.speechJobs = new SpeechJobsRepo(db);
     this.companionTasks = new CompanionTaskRepository(db);
     this.integrations = new MongoIntegrationRepository(db);
     this.workflowTicks = new WorkflowTickCoordinator(db);
@@ -168,6 +175,9 @@ export class Storage {
           .filter((item) => {
             if (
               !item._id ||
+              (item.telegramTopicId ?? null) !== (scope.telegramTopicId ?? null) ||
+              (item.subjectTelegramId != null &&
+                item.subjectTelegramId !== scope.ownerTelegramId) ||
               !item.subjectHandle ||
               !knownAliases.has(item.subjectHandle.toLowerCase())
             )
@@ -204,7 +214,15 @@ export class Storage {
         for (const item of items) {
           if (item.provenance.messageId)
             await this.socialProfiles.forgetSource(scope.chatId, item.provenance.messageId);
-          if (await this.memoryItems.forgetById(scope.chatId, item.id.slice('legacy:'.length)))
+          if (
+            await this.memoryItems.forgetById(scope.chatId, item.id.slice('legacy:'.length), {
+              telegramTopicId: scope.telegramTopicId ?? null,
+              subject: {
+                telegramId: scope.ownerTelegramId,
+                aliases: await this.users.listAliasesByTelegramId(scope.ownerTelegramId),
+              },
+            })
+          )
             count++;
         }
         return count;
@@ -256,6 +274,8 @@ export class Storage {
     await EmailsRepo.ensureIndexes(this.db);
     await MongoSocialProfileStore.ensureIndexes(this.db);
     await UpdateInboxRepo.ensureIndexes(this.db, this.env.TELEGRAM_INGRESS_RETENTION_DAYS);
+    await this.projects.ensureIndexes();
+    await this.speechJobs.ensureIndexes();
     await CompanionTaskRepository.ensureIndexes(this.db);
     await ReminderService.ensureIndexes(this.db);
     await MongoIntegrationRepository.ensureIndexes(this.db);
@@ -273,76 +293,91 @@ export class Storage {
    * facts. Looking up every normalized legacy item also means an explicitly expired migration is
    * never resurrected on a later boot. Old facts are retained as a non-destructive source archive.
    */
-  async migrateLegacyFacts(): Promise<number> {
+  async migrateLegacyFacts(signal?: AbortSignal): Promise<number> {
     const factsCol = this.db.collection('facts');
     const memCol = this.db.collection('memory_items');
     const VULGAR = /\b(cazzo|merda|stronz|porn|sex|fuck|shit|bitch|puttana|troia|culo|figa)/i;
-    const docs = await factsCol.find({}).toArray();
+    const checkpoints = this.db.collection<{ _id: string; after?: ObjectId }>(
+      'maintenance_checkpoints',
+    );
+    const key = { _id: 'legacy-facts-v2' };
+    let after = (await checkpoints.findOne(key))?.after;
     let imported = 0;
-    for (const f of docs) {
-      const text: string = String(f['fact'] ?? '').trim();
-      const chatId = f['chatId'];
-      if (!text || !Number.isSafeInteger(chatId)) continue;
-      const handle: string | null = (f['userHandle'] as string) ?? null;
-      const subjectType = handle ? 'user' : 'group';
-      const normalizedText = text.toLowerCase().replace(/\s+/g, ' ').trim();
-      if (
-        !(await this.memoryPrivacy.allowsMemory(chatId, {
-          text,
-          sourceMessageIds: [],
-          subjectHandle: handle,
-        }))
-      )
-        continue;
-      // Check every status/source. If this legacy item was deliberately expired, importing it
-      // again would undo /clearfacts or /forget on the next restart.
-      const existing = await memCol.findOne(
-        { chatId, subjectType, subjectHandle: handle, normalizedText },
-        { projection: { _id: 1 } },
-      );
-      if (existing) continue;
-      const now = new Date();
-      const source = String(f['source'] ?? 'manual');
-      const legacyCreatedAt = f['createdAt'];
-      const firstSeenAt =
-        legacyCreatedAt instanceof Date && Number.isFinite(legacyCreatedAt.getTime())
-          ? legacyCreatedAt
-          : now;
-      try {
-        await this.memoryItems.insertRaw({
-          chatId,
-          subjectType,
-          subjectHandle: handle,
-          involvedHandles: handle ? [handle] : [],
-          text,
-          normalizedText,
-          category: source === 'introduction' ? 'role' : 'reputation',
-          source: 'migration',
-          sourceMessageIds: [],
-          createdByHandle: (f['createdByHandle'] as string) ?? null,
-          confidence: 0.55,
-          salience: 0.45,
-          toxicity: VULGAR.test(text) ? 'vulgar' : 'clean',
-          status: 'active',
-          firstSeenAt,
-          lastSeenAt: now,
-          createdAt: now,
-          updatedAt: now,
-          lastUsedAt: null,
-          useCount: 0,
-          positiveFeedbackCount: 0,
-          negativeFeedbackCount: 0,
-          tags: [],
-          revision: 1,
-          history: [],
-        });
-        imported += 1;
-      } catch (error) {
-        // Another process may have completed the same migration after our lookup. The active
-        // memory dedupe index is the final idempotency barrier.
-        if (error instanceof MongoServerError && error.code === 11000) continue;
-        throw error;
+    while (!signal?.aborted) {
+      const docs = await factsCol
+        .find(after ? { _id: { $gt: after } } : {})
+        .sort({ _id: 1 })
+        .limit(100)
+        .toArray();
+      if (!docs.length) break;
+      for (const f of docs) {
+        if (signal?.aborted) return imported;
+        const text: string = String(f['fact'] ?? '').trim();
+        const chatId = f['chatId'];
+        if (!text || !Number.isSafeInteger(chatId)) continue;
+        const handle: string | null = (f['userHandle'] as string) ?? null;
+        const subjectType = handle ? 'user' : 'group';
+        const normalizedText = text.toLowerCase().replace(/\s+/g, ' ').trim();
+        if (
+          !(await this.memoryPrivacy.allowsMemory(chatId, {
+            text,
+            sourceMessageIds: [],
+            subjectHandle: handle,
+          }))
+        )
+          continue;
+        // Check every status/source. If this legacy item was deliberately expired, importing it
+        // again would undo /clearfacts or /forget on the next restart.
+        const existing = await memCol.findOne(
+          { chatId, subjectType, subjectHandle: handle, normalizedText },
+          { projection: { _id: 1 } },
+        );
+        if (existing) continue;
+        const now = new Date();
+        const source = String(f['source'] ?? 'manual');
+        const legacyCreatedAt = f['createdAt'];
+        const firstSeenAt =
+          legacyCreatedAt instanceof Date && Number.isFinite(legacyCreatedAt.getTime())
+            ? legacyCreatedAt
+            : now;
+        try {
+          await this.memoryItems.insertRaw({
+            chatId,
+            subjectType,
+            subjectHandle: handle,
+            involvedHandles: handle ? [handle] : [],
+            text,
+            normalizedText,
+            category: source === 'introduction' ? 'role' : 'reputation',
+            source: 'migration',
+            sourceMessageIds: [],
+            createdByHandle: (f['createdByHandle'] as string) ?? null,
+            confidence: 0.55,
+            salience: 0.45,
+            toxicity: VULGAR.test(text) ? 'vulgar' : 'clean',
+            status: 'active',
+            firstSeenAt,
+            lastSeenAt: now,
+            createdAt: now,
+            updatedAt: now,
+            lastUsedAt: null,
+            useCount: 0,
+            positiveFeedbackCount: 0,
+            negativeFeedbackCount: 0,
+            tags: [],
+            revision: 1,
+            history: [],
+          });
+          imported += 1;
+        } catch (error) {
+          // Another process may have completed the same migration after our lookup. The active
+          // memory dedupe index is the final idempotency barrier.
+          if (error instanceof MongoServerError && error.code === 11000) continue;
+          throw error;
+        }
       }
+      after = docs.at(-1)!._id;
+      await checkpoints.updateOne(key, { $max: { after } }, { upsert: true });
     }
     if (imported > 0) log.info({ imported }, 'migrated legacy facts -> memory_items');
     return imported;
@@ -354,18 +389,59 @@ export class Storage {
 
   /** Clear derived prompt/debug material in affected chats after fencing memory producers. */
   async eraseMemoryDerivedData(actorTelegramId: number, aliases: string[]): Promise<void> {
+    await this.projects.eraseActor(actorTelegramId);
+    await this.speechJobs.eraseActor(actorTelegramId);
     await this.memoryPrivacy.blockHandles(aliases, actorTelegramId);
     await this.companionMemory.eraseActor(actorTelegramId);
     const messages = this.db.collection('messages');
-    const chats = await messages.distinct('chatId', {
-      $or: [{ telegramId: actorTelegramId }, { userHandle: { $in: aliases } }],
-    });
+    const authored = {
+      $or: [{ telegramId: actorTelegramId }, { telegramId: null, userHandle: { $in: aliases } }],
+    };
+    const chats = await messages.distinct('chatId', authored);
+    // Keep source IDs available until all dependent projections are purged. Replaying a failed
+    // batch is safe because every deletion and tombstone is idempotent.
+    for (const chatId of chats) {
+      const ids = (await messages.distinct('messageId', { chatId, ...authored })).filter(
+        (id) => Number.isSafeInteger(id) && id > 0,
+      );
+      for (let i = 0; i < ids.length; i += 200) {
+        const batch = ids.slice(i, i + 200);
+        await this.memoryPrivacy.blockSources(chatId, batch);
+        await this.db
+          .collection('memory_items')
+          .deleteMany({ chatId, sourceMessageIds: { $in: batch } });
+        await this.socialProfiles.forgetSources(chatId, batch);
+      }
+    }
+    await this.db.collection('memory_items').deleteMany({ subjectTelegramId: actorTelegramId });
+    if (aliases.length) {
+      for (const name of ['user_heat', 'social_standing', 'media'])
+        await this.db.collection(name).deleteMany({ handle: { $in: aliases } });
+      await this.db.collection('facts').deleteMany({ createdByHandle: { $in: aliases } });
+      await this.db
+        .collection('topic_affinity')
+        .updateMany({ handles: { $in: aliases } }, [
+          { $set: { handles: { $setDifference: ['$handles', { $literal: aliases }] } } },
+        ]);
+      await messages.updateMany(
+        { replyToHandle: { $in: aliases } },
+        { $unset: { replyToHandle: '', replyToMessageId: '' } },
+      );
+      await messages.updateMany({ mentionedHandles: { $in: aliases } }, [
+        {
+          $set: {
+            mentionedHandles: { $setDifference: ['$mentionedHandles', { $literal: aliases }] },
+          },
+        },
+      ]);
+    }
     const profileChats = await this.db
       .collection('social_member_profiles')
       .distinct('chatId', { $or: [{ telegramId: actorTelegramId }, { handle: { $in: aliases } }] });
     const chatIds = [...new Set([...chats, ...profileChats])].filter((id) =>
       Number.isSafeInteger(id),
     );
+    await this.db.collection('social_member_profiles').deleteMany({ telegramId: actorTelegramId });
     // These collections are disposable derived context, not Telegram messages or user files.
     for (const name of [
       'brain_debug_turns',
@@ -383,7 +459,7 @@ export class Storage {
       ],
     });
     await messages.deleteMany({
-      $or: [{ telegramId: actorTelegramId }, { userHandle: { $in: aliases } }],
+      $or: [{ telegramId: actorTelegramId }, { telegramId: null, userHandle: { $in: aliases } }],
     });
   }
 }

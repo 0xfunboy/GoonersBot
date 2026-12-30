@@ -162,6 +162,7 @@ describe('Paroliere Game Engine', () => {
     const fakeContext: ChatContext = {
       chatId: 9999,
       isGroup: true,
+      isGroupAdmin: false,
       isBotMentioned: false,
       isReplyToBot: false,
     };
@@ -386,6 +387,7 @@ describe('Paroliere Game Engine', () => {
     const context: ChatContext = {
       chatId: 8888,
       isGroup: true,
+      isGroupAdmin: false,
       isBotMentioned: false,
       isReplyToBot: false,
     };
