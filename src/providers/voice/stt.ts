@@ -120,6 +120,39 @@ export function hasAudiblePcm(pcm: Buffer): boolean {
   return false;
 }
 
+/** Limit second opinions to sustained, modulated sound. Ignore clicks, steady tones and hiss.
+ * This is a conservative retry gate, never a transcription decision. */
+export function shouldRecheckSpeech(pcm: Buffer): boolean {
+  const size = 320; // 20 ms of mono PCM
+  let peak = 0;
+  let active = 0;
+  let voiced = 0;
+  let moving = 0;
+  let previous = 0;
+  for (let offset = 0; offset + size * 2 <= pcm.length; offset += size * 2) {
+    let squares = 0;
+    let sum = 0;
+    let crossings = 0;
+    let prior = 0;
+    for (let i = 0; i < size; i++) {
+      const sample = pcm.readInt16LE(offset + i * 2);
+      if (i && sample >= 0 !== prior >= 0) crossings++;
+      prior = sample;
+      squares += sample * sample;
+      sum += sample;
+    }
+    const energy = squares / size - (sum / size) ** 2;
+    peak = Math.max(peak, energy);
+    if (energy > 160 ** 2) {
+      active++;
+      if (crossings >= 2 && crossings < size * 0.35) voiced++;
+      if (previous > 0 && (energy > previous * 2 || previous > energy * 2)) moving++;
+    }
+    previous = energy;
+  }
+  return peak > 350 ** 2 && active >= 8 && voiced >= 5 && moving >= 2;
+}
+
 /** PCM is already normalized by FFmpeg. Write a real seekable WAV with exact lengths. */
 function wavFromPcm(pcm: Buffer): Buffer {
   const header = Buffer.alloc(44);
@@ -295,7 +328,7 @@ export class SttProvider {
                   result: { language: local.language },
                   transcription: local.transcription,
                 };
-              } else if (local.status === 'no_speech') {
+              } else if (local.status === 'no_speech' && (!canRetry || !shouldRecheckSpeech(pcm))) {
                 response = { result: {}, transcription: [] };
               } else {
                 if (!canRetry) return result('unsupported', 'language');

@@ -58,6 +58,7 @@ export function mediaTools(
         .map((output) => asRuntimeData(output.data))
         .find((data) => data?.kind === 'text' && data.text.trim());
       const source = resolveVoiceSource({
+        replyExcluded: input.context.replyExcluded,
         request: authoredInstruction(input.request),
         reply: input.context.repliedToText,
         latest: input.context.withoutHistory ? undefined : input.recentMessages.at(-1)?.text,
@@ -69,6 +70,8 @@ export function mediaTools(
         dependency: dependency?.kind === 'text' ? dependency.text : undefined,
       });
       if (!source) return failedOutput('No source text was provided for the voice note.');
+      if (deps.tts.requiresAssembly?.(source))
+        return failedOutput('Reading the full text requires FFmpeg on the server.');
       const audio = await deps.tts.synth(source, input.language, toolCtx.signal);
       if (!audio) return failedOutput('Voice synthesis returned no audio.');
       return {

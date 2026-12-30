@@ -1,4 +1,5 @@
 interface VoiceSource {
+  replyExcluded?: boolean;
   request: string;
   reply?: string;
   latest?: string;
@@ -16,6 +17,7 @@ const previous = /\b(?:precedente|previous|last|latest|anterior|[uú]ltim[oa])\b
 
 /** Resolve verbatim Telegram data separately from the model's bounded intent preview. */
 export function resolveVoiceSource(input: VoiceSource): string | undefined {
+  if (input.replyExcluded) return;
   const dependency = input.dependency?.trim();
   if (dependency) return dependency;
 
@@ -36,7 +38,14 @@ export function resolveVoiceSource(input: VoiceSource): string | undefined {
   if (input.source === 'latest') return priorText;
 
   // Preserve paragraphs and punctuation. Never treat a colon in the passage as a new command.
-  const separator = request.search(/[:：\n«“"]/u);
+  // Do not split timestamps, ratios or URLs (including their ports).
+  let separator = -1;
+  for (const token of request.matchAll(/https?:\/\/\S+|\d{1,4}(?:[:：]\d+)+|[\n«“"：:]/giu)) {
+    if (token[0].length === 1) {
+      separator = token.index;
+      break;
+    }
+  }
   const lead = separator < 0 ? request : request.slice(0, separator);
   if (transform.test(lead)) return candidate;
   if (readAloud.test(lead) || input.source === 'current') {

@@ -35,6 +35,7 @@ export class TermsService {
   private async finishErasure(telegramId: number, revision: number): Promise<void> {
     const aliases = await this.storage.users.listAliasesByTelegramId(telegramId);
     // Never use the callback's username to choose which user's data to erase.
+    await this.storage.terms.revokeLegacyAliases(aliases);
     await this.storage.eraseMemoryDerivedData(telegramId, aliases);
     await this.eraseWork?.(telegramId);
     await Promise.all([

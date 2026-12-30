@@ -148,6 +148,30 @@ function fixture() {
 }
 
 describe('companion work host bridge', () => {
+  it('never applies an unrelated or expired clarification to a fresh request', async () => {
+    const f = fixture();
+    f.task.payload['pending'] = { prompt: 'Quando?' };
+    const context = { ...f.input.context, repliedToMessageId: 4 };
+    expect(await f.service.pendingContext(f.input.person, context)).toContain('Quando?');
+    expect(
+      await f.service.pendingContext(f.input.person, { ...context, repliedToMessageId: 43 }),
+    ).toBeNull();
+    f.task.createdAt = new Date(0);
+    expect(await f.service.pendingContext(f.input.person, context)).toBeNull();
+    expect(
+      await f.service.control(
+        {
+          interactions: [{ kind: 'resume', referentIds: ['work:task-a'] }],
+          proposedOperations: [],
+        } as never,
+        f.input.person,
+        context,
+        'it',
+      ),
+    ).toContain('scaduta');
+    expect(f.repository.control).not.toHaveBeenCalled();
+  });
+
   it('keeps owner mailbox data away from jobs including old queued payloads', async () => {
     const f = fixture();
     f.input.request = 'Leggi la posta in background';

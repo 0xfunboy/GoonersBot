@@ -1,3 +1,4 @@
+import { distinctSearchGoals } from './searchGoals.js';
 import type { StoredMessage } from '../../storage/repositories/messages.js';
 import type { LLMProvider } from '../../providers/llm/types.js';
 import { childLogger } from '../../utils/logger.js';
@@ -145,11 +146,7 @@ export function normalizeDecision(
   const hasAnimeKnowledge = allowedToolCalls.some((call) => call.tool === 'anime_knowledge');
   const hasAnimeArchive = allowedToolCalls.some((call) => call.tool === 'anime_archive');
   const hasAnimeGrounding = hasAnimeKnowledge || hasAnimeArchive;
-  // Both anime tools are structured sources for their own domains: catalog metadata/follows and
-  // archive availability/rehost. A generic web search on top only adds a conflicting gateway path.
-  const toolCalls = hasAnimeGrounding
-    ? allowedToolCalls.filter((call) => call.tool !== 'web_search')
-    : allowedToolCalls;
+  const toolCalls = distinctSearchGoals(allowedToolCalls);
   // Grounding is evidence acquisition, not synonymous with generic web search. Respect the
   // model's selected reader and its operation contract (a memory write is not a reader).
   const hasGroundingRead = toolCalls.some((call) => {

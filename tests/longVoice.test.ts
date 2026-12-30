@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { TtsProvider } from '../src/providers/voice/tts.js';
+import { TtsProvider, synthesisBudgetMs } from '../src/providers/voice/tts.js';
 import { voiceCommand } from '../src/telegram/handlers/commands/voice.js';
 import type { HandlerInput } from '../src/telegram/handlers/types.js';
 import { runProcessChecked } from '../src/utils/process.js';
@@ -17,7 +17,7 @@ const sentences = [
 ];
 const comment = sentences.join(' ');
 
-function provider(maxChars = 80) {
+function provider(maxChars = 80, ffmpegAvailable = true) {
   return new TtsProvider({
     enabled: true,
     baseUrl: 'http://tts.invalid',
@@ -32,7 +32,7 @@ function provider(maxChars = 80) {
     autoVoiceProbability: 0,
     replyToVoice: true,
     ffmpegBin: ffmpeg,
-    ffmpegAvailable: true,
+    ffmpegAvailable,
   });
 }
 
@@ -62,6 +62,61 @@ afterEach(() => {
 });
 
 describe('long voice comments', () => {
+  it('reserves time for 12 slow parts plus finalization and respects the action deadline', () => {
+    expect(synthesisBudgetMs(12, 30000)).toBeGreaterThan(12 * 30000);
+    expect(synthesisBudgetMs(400, 30000)).toBeLessThan(900000);
+  });
+  it('reports the assembly boundary without sending an incomplete note', async () => {
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const tts = provider(600, false);
+    expect(tts.requiresAssembly('a'.repeat(600))).toBe(false);
+    expect(tts.requiresAssembly('a'.repeat(601))).toBe(true);
+    const reply = await voiceCommand.handle({
+      services: { tts },
+      context: { repliedToText: 'a'.repeat(601) },
+    } as unknown as HandlerInput);
+    expect(reply).toEqual({ text: 'voice_requires_assembly' });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+  it.skipIf(!existsSync(ffmpeg))(
+    'negotiates Opus after a format rejection and uses it for the remaining parts',
+    async () => {
+      const formats: string[] = [];
+      const one = await wavResponse(400).arrayBuffer();
+      const { stdout: opus } = await runProcessChecked(
+        ffmpeg,
+        [
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-i',
+          'pipe:0',
+          '-c:a',
+          'libopus',
+          '-f',
+          'ogg',
+          'pipe:1',
+        ],
+        { input: Buffer.from(one), collectStdout: true, timeoutMs: 5000 },
+        'opus-test',
+      );
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (_url: string, options: RequestInit) => {
+          const format = JSON.parse(String(options.body)).response_format;
+          formats.push(format);
+          return format === 'wav'
+            ? new Response(null, { status: 415 })
+            : new Response(new Uint8Array(opus));
+        }),
+      );
+      expect(await provider().synth(comment)).toBeInstanceOf(Buffer);
+      expect(formats).toEqual(['wav', 'opus', 'opus', 'opus']);
+    },
+    15000,
+  );
+
   it('passes the entire quoted Telegram comment past the 600-character part boundary', async () => {
     const text = (comment + ' ').repeat(4) + 'Fine del commento.';
     expect(text.length).toBeGreaterThan(600);

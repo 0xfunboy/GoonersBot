@@ -1,4 +1,4 @@
-import { isConfidentialReply } from './context.js';
+import { excludeReply, isConfidentialReply } from './context.js';
 import { Bot } from 'grammy';
 import type { Update } from 'grammy/types';
 import type { AppConfig } from '../config/index.js';
@@ -197,8 +197,7 @@ export async function createBot(config: AppConfig, services: Services): Promise<
           original.message_id,
         ])))
     ) {
-      delete ctx.message.reply_to_message;
-      delete ctx.message.quote;
+      excludeReply(ctx.message);
     }
     const text = ctx.message?.text;
     if (text?.startsWith('/')) {

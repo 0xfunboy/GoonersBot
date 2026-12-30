@@ -44,6 +44,23 @@ describe('PermissionService', () => {
     expect(await svc({ allowed: ['@bob'] }).check('allowed_user', person, ctx())).toBe(false);
     expect(await svc({ allowIds: [1] }).check('allowed_user', person, ctx())).toBe(true);
   });
+  it('fails before polling if an old allowlist is ignored, all operators are banned or a ban is unmigrated', async () => {
+    const storage = fakeStorage({
+      bans: {
+        isBanned: async (key: string) => key === 'telegram:7',
+        hasPendingLegacyBans: async () => false,
+      },
+      botAdmins: { list: async () => [] },
+    });
+    const check = (roots: number[], allowed: string[] | null = null) =>
+      new PermissionService(storage, allowed, ['@root'], [], roots).initialize();
+    await expect(check([])).rejects.toThrow(/ADMIN_TELEGRAM_IDS/);
+    await expect(check([7])).rejects.toThrow(/administrator/);
+    await expect(check([7, 8])).resolves.toBeUndefined();
+    await expect(check([8], ['@operator'])).rejects.toThrow(/ALLOWED_TELEGRAM_IDS/);
+    storage.bans.hasPendingLegacyBans = async () => true;
+    await expect(check([8])).rejects.toThrow(/legacy bans/);
+  });
   it('group_admin reflects context flag', async () => {
     const s = svc({});
     expect(await s.check('group_admin', person, ctx({ isGroupAdmin: false }))).toBe(false);
@@ -55,7 +72,7 @@ describe('PermissionService', () => {
 
     const runtimeAdmin = { telegramId: person.telegramId, handle: '@old_bob' };
     const storage = fakeStorage({
-      bans: { isBanned: async () => false },
+      bans: { isBanned: async () => false, hasPendingLegacyBans: async () => false },
       botAdmins: {
         list: async () => [runtimeAdmin],
         grant: async () => undefined,
@@ -80,7 +97,7 @@ describe('PermissionService', () => {
     const revoke = vi.fn(async () => true);
     const refreshIdentity = vi.fn(async () => undefined);
     const storage = fakeStorage({
-      bans: { isBanned: async () => false },
+      bans: { isBanned: async () => false, hasPendingLegacyBans: async () => false },
       botAdmins: { list: async () => [], grant, revoke, refreshIdentity },
     });
     const permissions = new PermissionService(storage, null, ['@root'], [], [999]);

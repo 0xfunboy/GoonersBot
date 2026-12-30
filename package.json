@@ -9,7 +9,7 @@
   },
   "packageManager": "pnpm@9.15.0",
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "node scripts/build.mjs",
     "start": "node dist/main.js",
     "start:x-frontend": "node dist/xFrontendMain.js",
     "dev": "tsx watch src/main.ts",

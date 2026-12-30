@@ -11,6 +11,14 @@ const log = childLogger('tg-context');
 
 export const MAX_MEDIA_BYTES = 20 * 1024 * 1024; // 20MB safety cap on downloads
 
+// Keep only the fact that middleware discarded a private or history-free source.
+const excludedReplies = new WeakSet<Message>();
+export function excludeReply(message: Message): void {
+  excludedReplies.add(message);
+  delete message.reply_to_message;
+  delete message.quote;
+}
+
 /** Match both scopes before using any embedded reply fields, even the sender or caption. */
 export function scopedReply(message: Message | undefined): Message | undefined {
   const reply = message?.reply_to_message;
@@ -28,7 +36,7 @@ export function scopedReply(message: Message | undefined): Message | undefined {
 export function isConfidentialReply(reply: Message): boolean {
   const text = reply.text ?? reply.caption ?? '';
   return Boolean(
-    (reply.has_protected_content && reply.from?.is_bot) ||
+    reply.has_protected_content ||
     /^\/(?:posta|mail)(?:@\w+)?(?:\s|$)/iu.test(text) ||
     (reply.from?.is_bot &&
       /(?:\/posta (?:conferma|annulla)\b|EMAIL (?:RICEVUTA|INVIATA) \(Gooneuro\))/u.test(text)),
@@ -127,6 +135,15 @@ export async function buildChatContext(
     if (repliedFrom.first_name) out.repliedToFirstName = repliedFrom.first_name;
     if (repliedFrom.last_name) out.repliedToLastName = repliedFrom.last_name;
   }
+  if (
+    ctx.message &&
+    (excludedReplies.has(ctx.message) ||
+      ctx.message.external_reply ||
+      ctx.message.reply_to_story ||
+      (!reply && (ctx.message.reply_to_message || ctx.message.quote)) ||
+      (reply && (!Number.isSafeInteger(reply.message_id) || reply.message_id <= 0)))
+  )
+    out.replyExcluded = true;
   if (reply?.message_id !== undefined) {
     out.repliedToMessageId = reply.message_id;
   }

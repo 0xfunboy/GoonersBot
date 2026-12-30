@@ -183,7 +183,7 @@ describe('local speech engine selection', () => {
     expect(binaries()).toEqual([tinyAsr.bin]);
   });
 
-  it('skips silent PCM and accepts a no-speech result without retrying Whisper', async () => {
+  it('skips silent PCM and does not retry steady noise after no-speech', async () => {
     decode.mockResolvedValueOnce(Buffer.alloc(pcm.length));
     const stt = provider('auto');
     expect((await stt.transcribeDetailed(audio, source)).status).toBe('no_speech');
@@ -194,6 +194,47 @@ describe('local speech engine selection', () => {
       text: '',
       segments: [],
     });
+    expect(binaries()).toEqual([tinyAsr.bin]);
+  });
+
+  function modulatedPcm() {
+    const sound = Buffer.alloc(pcm.length);
+    for (let i = 0; i < sound.length / 2; i++)
+      sound.writeInt16LE(
+        Math.round((Math.floor(i / 1600) % 2 ? 2100 : 510) * Math.sin(i * 0.089)),
+        i * 2,
+      );
+    return sound;
+  }
+
+  it('rechecks modulated audio locally only in auto mode, preserving the original source', async () => {
+    decode.mockResolvedValue(modulatedPcm());
+    for (const mode of [provider('tinyasr', false), provider('auto', false)]) {
+      run.mockResolvedValueOnce(result('no_speech\n'));
+      expect((await mode.transcribeDetailed(audio, source)).status).toBe('no_speech');
+    }
+    run.mockResolvedValueOnce(result('no_speech\n'));
+    const recovered = await provider('auto').transcribeDetailed(audio, source);
+    expect(recovered).toMatchObject({
+      engine: 'whisper',
+      providerCalls: 2,
+      attempts: 1,
+      text: 'Bonjour ici',
+    });
+    expect(recovered.segments[0]).toMatchObject(source);
+    expect(binaries()).toEqual([tinyAsr.bin, tinyAsr.bin, tinyAsr.bin, whisperBin]);
+  });
+
+  it('does not recheck when consent was revoked during TinyASR', async () => {
+    decode.mockResolvedValue(modulatedPcm());
+    let active = true;
+    run.mockImplementationOnce(async () => {
+      active = false;
+      return result('no_speech\n');
+    });
+    expect(
+      await provider('auto').transcribeDetailed(audio, { ...source, allowed: async () => active }),
+    ).toMatchObject({ status: 'cancelled', text: '' });
     expect(binaries()).toEqual([tinyAsr.bin]);
   });
 

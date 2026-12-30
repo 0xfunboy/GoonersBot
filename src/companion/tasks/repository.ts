@@ -22,6 +22,21 @@ const ACTIVE = [
   'waiting_for_schedule',
   'retry_scheduled',
 ] as const;
+// Clarifications are pending user input. They use independent, short-lived
+// reservations in Mongo rather than taking up a worker's execution backlog.
+const BACKLOG = ACTIVE.filter(
+  (state) => state !== 'waiting_for_user' && state !== 'waiting_for_access',
+);
+const CHAT_QUESTIONS = 32;
+const ACTOR_QUESTIONS = 4;
+export const QUESTION_LIFETIME_MS = 24 * 60 * 60_000;
+export class ClarificationCapacityError extends Error {}
+
+function chargedMs(task: CompanionTask, now: Date): number {
+  if (!task.startedAt || !task.leaseUntil) return 0;
+  return Math.max(0, Math.min(now.getTime(), task.leaseUntil.getTime()) - task.startedAt.getTime());
+}
+
 const EXECUTING = ['running', 'verifying', 'delivering'] as const;
 const MAX_PAYLOAD_BYTES = 512 * 1024;
 const MAX_CHECKPOINT_BYTES = 128 * 1024;
@@ -70,7 +85,107 @@ export class CompanionTaskRepository {
       'contract.scope.chatId': 1,
       updatedAt: -1,
     });
+    await col.createIndex(
+      { 'contract.scope.chatId': 1, createdAt: 1 },
+      {
+        partialFilterExpression: {
+          status: 'waiting_for_user',
+          'payload.pending': { $exists: true },
+        },
+      },
+    );
+    // Unique partial indexes arbitrate simultaneous questions from different
+    // workers. Old questions without a reservation are counted but not indexed.
+    await col.createIndex(
+      { 'contract.scope.chatId': 1, 'payload.pending.chatSlot': 1 },
+      {
+        unique: true,
+        partialFilterExpression: {
+          status: 'waiting_for_user',
+          'payload.pending.chatSlot': { $type: 'number' },
+        },
+      },
+    );
+    await col.createIndex(
+      {
+        'contract.scope.chatId': 1,
+        'contract.scope.actorTelegramId': 1,
+        'payload.pending.actorSlot': 1,
+      },
+      {
+        unique: true,
+        partialFilterExpression: {
+          status: 'waiting_for_user',
+          'payload.pending.actorSlot': { $type: 'number' },
+        },
+      },
+    );
     await col.createIndex({ terminalAt: 1 }, { expireAfterSeconds: 30 * 86_400 });
+  }
+
+  private async insertQuestion(task: CompanionTask, prompt: string): Promise<CompanionTask> {
+    const { chatId, actorTelegramId } = task.contract.scope;
+    for (let attempt = 0; attempt <= CHAT_QUESTIONS; attempt++) {
+      const open = await this.col
+        .find(
+          {
+            'contract.scope.chatId': chatId,
+            status: 'waiting_for_user',
+            'payload.pending': { $exists: true },
+          },
+          {
+            projection: {
+              'contract.scope.actorTelegramId': 1,
+              'payload.pending.chatSlot': 1,
+              'payload.pending.actorSlot': 1,
+            },
+          },
+        )
+        .limit(CHAT_QUESTIONS)
+        .toArray();
+      const own = open.filter((row) => row.contract.scope.actorTelegramId === actorTelegramId);
+      if (open.length >= CHAT_QUESTIONS || own.length >= ACTOR_QUESTIONS) {
+        const duplicate = await this.col.findOne({
+          key: task.key,
+          ...scopeFilter(task.contract.scope),
+        });
+        if (duplicate) return duplicate;
+        throw new ClarificationCapacityError('Too many unanswered questions in this chat');
+      }
+      const free = (rows: CompanionTask[], key: 'chatSlot' | 'actorSlot') => {
+        const taken = new Set(
+          rows.map(
+            (row) => (row.payload?.['pending'] as Record<string, unknown> | undefined)?.[key],
+          ),
+        );
+        let index = 0;
+        while (taken.has(index)) index++;
+        return index;
+      };
+      task.payload = {
+        ...task.payload,
+        pending: { prompt, chatSlot: free(open, 'chatSlot'), actorSlot: free(own, 'actorSlot') },
+      };
+      boundedJson(task.payload, MAX_PAYLOAD_BYTES);
+      try {
+        await this.col.insertOne(task);
+        return task;
+      } catch (error) {
+        if (!(error instanceof MongoServerError && error.code === 11000)) throw error;
+        const duplicate = await this.col.findOne({ key: task.key });
+        if (duplicate) {
+          if (
+            duplicate.contract.scope.chatId !== chatId ||
+            duplicate.contract.scope.actorTelegramId !== actorTelegramId ||
+            (duplicate.contract.scope.threadId ?? null) !== (task.contract.scope.threadId ?? null)
+          )
+            throw new Error('Task key scope mismatch');
+          return duplicate;
+        }
+        // A concurrent insert took the selected slot. Re-read before retrying.
+      }
+    }
+    throw new ClarificationCapacityError('Concurrent clarification limit reached');
   }
 
   async enqueue(input: EnqueueTaskInput, maxActive = 100): Promise<CompanionTask> {
@@ -82,14 +197,17 @@ export class CompanionTaskRepository {
       if (
         existing.contract.scope.actorTelegramId !== contract.scope.actorTelegramId ||
         existing.contract.scope.chatId !== contract.scope.chatId ||
-        existing.contract.scope.threadId !== contract.scope.threadId
+        (existing.contract.scope.threadId ?? null) !== (contract.scope.threadId ?? null)
       )
         throw new Error('Task key scope mismatch');
       return existing;
     }
+    const pending = input.payload['pending'] as { prompt?: unknown } | undefined;
+    const prompt = typeof pending?.prompt === 'string' ? pending.prompt : undefined;
     if (
-      (await this.col.countDocuments({ status: { $in: [...ACTIVE] } }, { limit: maxActive })) >=
-      maxActive
+      prompt === undefined &&
+      (await this.col.countDocuments({ status: { $in: BACKLOG } }, { limit: maxActive })) >=
+        maxActive
     ) {
       throw new Error('Companion work queue is full');
     }
@@ -99,7 +217,7 @@ export class CompanionTaskRepository {
       key: input.key,
       contract,
       payload: input.payload,
-      status: 'queued',
+      status: prompt === undefined ? 'queued' : 'waiting_for_user',
       version: 1,
       fence: 0,
       ownerId: null,
@@ -112,12 +230,14 @@ export class CompanionTaskRepository {
       revisions: 0,
       consumedMs: 0,
       replaySafe: input.replaySafe ?? false,
-      summary: '',
+      summary: prompt?.slice(0, 12000) ?? '',
+      ...(prompt === undefined ? {} : { reason: 'missing_input' }),
       checkpoints: [],
       effects: [],
       messageIds: [],
-      events: [{ at: now, type: 'queued', version: 1 }],
+      events: [{ at: now, type: prompt === undefined ? 'queued' : 'waiting_for_user', version: 1 }],
     };
+    if (prompt !== undefined) return this.insertQuestion(task, prompt);
     try {
       await this.col.insertOne(task);
       return task;
@@ -449,12 +569,75 @@ export class CompanionTaskRepository {
 
   async recoverExpired(now = new Date()): Promise<number> {
     // Recovery is itself conditional on the expired fence, so a concurrent heartbeat wins safely.
+    const overdueQuestion = {
+      status: 'waiting_for_user' as const,
+      'payload.pending': { $exists: true },
+      createdAt: { $lte: new Date(now.getTime() - QUESTION_LIFETIME_MS) },
+    };
+    const orphanedPause = { status: 'waiting_for_user' as const, 'effects.status': 'pending' };
     const expired = await this.col
-      .find({ status: { $in: [...EXECUTING] }, leaseUntil: { $lte: now } })
+      .find(
+        {
+          $or: [
+            { status: { $in: [...EXECUTING] }, leaseUntil: { $lte: now } },
+            overdueQuestion,
+            orphanedPause,
+          ],
+        },
+        {
+          projection: {
+            id: 1,
+            status: 1,
+            version: 1,
+            fence: 1,
+            replaySafe: 1,
+            'effects.status': 1,
+            startedAt: 1,
+            leaseUntil: 1,
+          },
+        },
+      )
       .limit(100)
       .toArray();
     let recovered = 0;
     for (const task of expired) {
+      if (task.status === 'waiting_for_user') {
+        // Old releases could pause between intent and receipt. Quarantine that
+        // delivery instead of re-enqueuing the external effect.
+        const orphan = task.effects.some((effect) => effect.status === 'pending');
+        const result = await this.col.updateOne(
+          {
+            id: task.id,
+            version: task.version,
+            fence: task.fence,
+            ...(orphan ? orphanedPause : overdueQuestion),
+          },
+          {
+            $set: {
+              status: orphan ? 'delivery_unknown' : 'cancelled',
+              reason: orphan ? 'paused_with_pending_effect' : 'clarification_expired',
+              summary: '',
+              updatedAt: now,
+              ...(!orphan ? { terminalAt: now, payload: {} } : {}),
+            },
+            $inc: { version: 1, fence: 1 },
+            $push: {
+              events: {
+                $each: [
+                  {
+                    at: now,
+                    type: orphan ? 'outcome_unknown' : 'clarification_expired',
+                    version: task.version + 1,
+                  },
+                ],
+                $slice: -100,
+              },
+            },
+          },
+        );
+        recovered += result.modifiedCount;
+        continue;
+      }
       const uncertain =
         !task.replaySafe || task.effects.some((effect) => effect.status === 'pending');
       const result = await this.col.updateOne(
@@ -478,7 +661,7 @@ export class CompanionTaskRepository {
           },
           $inc: {
             fence: 1,
-            consumedMs: Math.max(0, now.getTime() - (task.startedAt ?? now).getTime()),
+            consumedMs: chargedMs(task, now),
           },
           $push: {
             events: {
@@ -525,6 +708,7 @@ export class CompanionTaskRepository {
         fence: current.fence,
         status: { $in: ['queued', 'waiting_for_user', 'running'] },
         'payload.pending': { $exists: true },
+        createdAt: { $gt: new Date(now.getTime() - QUESTION_LIFETIME_MS) },
         ...(input.repliedToMessageId !== undefined ? { messageIds: input.repliedToMessageId } : {}),
         effects: { $size: 0 },
       },
@@ -567,6 +751,15 @@ export class CompanionTaskRepository {
     if (!current || current.version !== input.expectedVersion) return null;
     if (['completed', 'cancelled', 'delivery_unknown'].includes(current.status)) return null;
     if (
+      current.payload['pending'] &&
+      input.action !== 'cancel' &&
+      (input.action !== 'amend' ||
+        !input.payload ||
+        input.payload['pending'] ||
+        current.createdAt.getTime() <= Date.now() - QUESTION_LIFETIME_MS)
+    )
+      return null;
+    if (
       input.action === 'resume' &&
       ![
         'waiting_for_user',
@@ -578,10 +771,7 @@ export class CompanionTaskRepository {
       ].includes(current.status)
     )
       return null;
-    if (
-      (input.action === 'resume' || input.action === 'amend') &&
-      current.effects.some((effect) => effect.status === 'pending')
-    )
+    if (input.action !== 'cancel' && current.effects.some((effect) => effect.status === 'pending'))
       return null;
     let contract = current.contract;
     if (input.action === 'amend') {
@@ -621,7 +811,8 @@ export class CompanionTaskRepository {
         fence: current.fence,
         status: current.status,
         ...scopeFilter(input.scope),
-        ...(input.action === 'resume' || input.action === 'amend'
+        // A concurrent beginEffect must beat a pause or lose its fence.
+        ...(input.action !== 'cancel'
           ? { effects: { $not: { $elemMatch: { status: 'pending' } } } }
           : {}),
       },
@@ -648,9 +839,7 @@ export class CompanionTaskRepository {
           version: 1,
           fence: 1,
           revisions: input.action === 'amend' ? 1 : 0,
-          consumedMs: current.startedAt
-            ? Math.max(0, now.getTime() - current.startedAt.getTime())
-            : 0,
+          consumedMs: chargedMs(current, now),
         },
         $push: {
           events: {

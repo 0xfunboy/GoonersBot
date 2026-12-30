@@ -37,7 +37,7 @@ L'abilitazione resta disattivata per impostazione iniziale. Il controllo di acce
 | `tinyasr` | Richiede l'installazione TinyASR. Segnala una lingua assente e avvisa se il riconoscimento della lingua è incerto. |
 | `whisper` | Usa soltanto whisper.cpp con i percorsi `WHISPER_BIN` e `WHISPER_MODEL`. Consente il ritorno immediato alla configurazione precedente al successivo avvio. |
 
-Il punteggio di TinyLID riguarda la lingua della finestra. Non misura la precisione delle parole. La soglia è prudenziale e richiede convalida su vocali spontanei. Un secondo tentativo locale richiede un nuovo controllo di autorizzazione. Silenzio, errori del processo, dati malformati, revoca e scadenza non attivano altri motori. La richiesta conta una sola volta nella quota. La modalità esterna richiede una richiesta esplicita sul proprio vocale originale in chat privata.
+Il punteggio di TinyLID riguarda la lingua della finestra. Non misura la precisione delle parole. La soglia è prudenziale e richiede convalida su vocali spontanei. Un secondo tentativo locale richiede un nuovo controllo di autorizzazione. In modalità automatica, se TinyASR non trova parlato, si consulta Whisper una volta quando il PCM contiene energia sostenuta con ampiezza variabile e attraversamenti dello zero compatibili con la voce. Il filtro è euristico. Silenzio digitale, tono costante, errori del processo, dati malformati, revoca e scadenza non attivano il secondo passaggio. Resta valido il limite di tempo originale. La richiesta conta una sola volta nella quota. La modalità esterna richiede una richiesta esplicita sul proprio vocale originale in chat privata.
 
 Rispondere con `/stt` per il riconoscimento automatico se configurato, `/stt it srt` per i sottotitoli italiani, `/trascrivi en txt` per testo inglese o `/stt 00:08` per il passaggio a otto secondi. Le lingue selezionabili nel comando sono `it`, `en`, `es`, `pt`, `ru`, `uk` e `auto`. Altri pacchetti possono essere usati dal rilevamento automatico. `/pannello` mostra la disponibilità e il motore principale.
 
@@ -72,3 +72,7 @@ pnpm evaluate:speech /tmp/gooneuro-voci auto auto
 ```
 
 Per altre prove usare solo materiale autorizzato. La directory contiene i file audio e `manifest.json`, un array di record del tipo `{"file":"000.ogg","language":"it","text":"Frase di riferimento","split":"holdout"}`. Le registrazioni di valutazione e le relative trascrizioni non sono distribuite in questo repository.
+
+## Verifica successiva del recupero locale
+
+Sullo stesso insieme sintetico di verifica descritto sopra, il secondo controllo in modalità automatica con lingua italiana ha recuperato 8 frasi su 21 che prima risultavano silenziose. Dei 21 esiti, 18 risultano accettati e 3 incerti. Gli errori lessicali sono passati da 102 a 73 su 174 parole. Con lingua automatica sui 27 esempi parlati multilingue sono rimaste 3 omissioni invece di 5, con 113 errori su 231 parole. I tre silenzi sono rimasti silenzi. Il campione è stato riutilizzato per confrontare la modifica e richiede convalida su parlato spontaneo indipendente. Sul server condiviso il secondo passaggio può aumentare la latenza.

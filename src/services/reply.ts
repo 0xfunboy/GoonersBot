@@ -1,3 +1,4 @@
+import { distinctSearchGoals } from '../brain/cortex/searchGoals.js';
 import { inRollout } from '../config/rollout.js';
 import { ImmediateReplies, withControlReceipt, type ImmediateReplyInput } from './replyOutcome.js';
 export { withControlReceipt } from './replyOutcome.js';
@@ -672,18 +673,15 @@ export function shouldUseTerminalAgentRuntime(
   providerRequests: TurnEvaluation['providerRequests'] = [],
 ): boolean {
   if (hasDocumentContext) return true;
-  const hasAnimeKnowledge = Boolean(
-    decision?.toolCalls.some((call) => call.tool === 'anime_knowledge'),
-  );
-  return Boolean(
+  const calls = decision?.toolCalls ?? [];
+  const selected = distinctSearchGoals(calls);
+  const duplicateWeb =
+    calls.some((c) => c.tool === 'web_search') && !selected.some((c) => c.tool === 'web_search');
+  return (
+    selected.some((c) => isTerminalCapability(c.tool)) ||
     providerRequests.some(
-      (provider) =>
-        isTerminalCapability(provider) && !(hasAnimeKnowledge && provider === 'web_search'),
-    ) ||
-    decision?.toolCalls.some(
-      (call) =>
-        isTerminalCapability(call.tool) && !(hasAnimeKnowledge && call.tool === 'web_search'),
-    ),
+      (provider) => isTerminalCapability(provider) && !(duplicateWeb && provider === 'web_search'),
+    )
   );
 }
 
@@ -2217,6 +2215,7 @@ export class ReplyService {
       }
       const call = replies.callFor('tts');
       const source = resolveVoiceSource({
+        replyExcluded: ctx.context.replyExcluded,
         request: turn.turnContext.originalText,
         reply: ctx.context.repliedToText,
         latest: ctx.context.withoutHistory
@@ -2233,6 +2232,11 @@ export class ReplyService {
           styleVariant: 'voice_needs_source',
         });
       }
+      if (this.tts.requiresAssembly?.(source))
+        return replies.outcome({
+          text: replies.localize('voice_requires_assembly'),
+          styleVariant: 'voice_requires_assembly',
+        });
       const ogg = await this.tts.synth(source, ctx.language);
       if (!ogg) {
         return replies.outcome({

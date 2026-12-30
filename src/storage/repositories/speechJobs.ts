@@ -34,6 +34,10 @@ export interface SpeechJob extends SpeechSubmission {
   progressId?: number;
   checkpoint?: SpeechCheckpoint;
   receipt?: number;
+  /** A timed-out send is reconciled, never reclaimed as transcription work. */
+  sendingUntil?: Date;
+  deliveryKind?: 'document' | 'inline' | 'message';
+  noticeAt?: Date;
 }
 
 const LEASE_MS = 90_000;
@@ -57,6 +61,7 @@ export class SpeechJobsRepo {
     await this.jobs.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
     await this.jobs.createIndex({ botId: 1, state: 1, createdAt: 1 });
     await this.jobs.createIndex({ 'consent.id': 1 });
+    await this.jobs.createIndex({ botId: 1, noticeAt: 1 });
   }
 
   async enqueue(job: SpeechSubmission): Promise<boolean> {
@@ -131,13 +136,35 @@ export class SpeechJobsRepo {
     return update.modifiedCount === 1;
   }
 
+  async unconfirmed(id: string, scope: SpeechScope, progressId: number): Promise<boolean> {
+    return Boolean(
+      await this.jobs.findOne(
+        { _id: id, ...scope, progressId, state: 'outcome_unknown' },
+        { projection: { _id: 1 } },
+      ),
+    );
+  }
+
   async leaveRunning(
     id: string,
     owner: string,
     state: 'sending' | 'cancelled' | 'failed',
+    deliveryKind?: SpeechJob['deliveryKind'],
   ): Promise<boolean> {
+    const now = Date.now();
     const update = await this.jobs.updateOne(this.held(id, owner), {
-      $set: { state },
+      $set: {
+        state,
+        ...(state === 'sending'
+          ? {
+              sendingUntil: new Date(now + LEASE_MS),
+              ...(deliveryKind ? { deliveryKind } : {}),
+            }
+          : {}),
+      },
+      // The short grace period applies only once all audio references and
+      // checkpoints have been removed. Keep the receipt long enough to reconcile.
+      ...(state === 'sending' ? { $max: { expiresAt: new Date(now + LEASE_MS + 120_000) } } : {}),
       $unset: releasePayload,
     });
     return update.modifiedCount === 1;
@@ -150,8 +177,52 @@ export class SpeechJobsRepo {
   ): Promise<void> {
     await this.jobs.updateOne(
       { _id: id, state: 'sending' },
-      { $set: { state, ...(receipt ? { receipt } : {}) } },
+      {
+        $set: { state, noticeAt: new Date(), ...(receipt ? { receipt } : {}) },
+        $unset: { sendingUntil: '' },
+      },
     );
+  }
+
+  /** Claim only an idempotent progress edit. If a process died during an
+   * external send we can no longer know whether Telegram accepted it. Older
+   * records have no send deadline, so allow a full lease before quarantining. */
+  async claimNotice(botId: number, id?: string): Promise<SpeechJob | null> {
+    const now = new Date();
+    return this.jobs.findOneAndUpdate(
+      {
+        botId,
+        ...(id ? { _id: id } : {}),
+        expiresAt: { $gt: now },
+        $or: [
+          { state: 'sending', sendingUntil: { $lte: now } },
+          {
+            state: 'sending',
+            sendingUntil: { $exists: false },
+            createdAt: { $lte: new Date(+now - LEASE_MS) },
+          },
+          {
+            state: { $in: ['done', 'failed', 'cancelled', 'outcome_unknown'] },
+            progressId: { $exists: true },
+            noticeAt: { $lte: now },
+          },
+        ],
+      },
+      [
+        {
+          $set: {
+            state: { $cond: [{ $eq: ['$state', 'sending'] }, 'outcome_unknown', '$state'] },
+            noticeAt: new Date(+now + LEASE_MS),
+            sendingUntil: '$$REMOVE',
+          },
+        },
+      ],
+      { returnDocument: 'after' },
+    );
+  }
+
+  async acknowledgeNotice(id: string): Promise<void> {
+    await this.jobs.updateOne({ _id: id }, { $unset: { noticeAt: '' } });
   }
 
   async eraseActor(actorId: number): Promise<void> {

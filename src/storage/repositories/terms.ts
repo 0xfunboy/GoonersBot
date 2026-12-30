@@ -169,16 +169,22 @@ export class TermsRepo {
     return result.revision;
   }
 
-  async completeErasure(telegramId: number, revision: number, aliases: string[]): Promise<void> {
-    // Old releases may consult aliases. A revocation always wins on both sides of the cutover.
+  /** Fence historical readers before erasing the evidence used to resolve old aliases. */
+  async revokeLegacyAliases(aliases: string[]): Promise<void> {
     if (aliases.length)
-      await this.db
-        .collection('terms_acceptance')
-        .updateMany(
-          { handle: { $in: aliases } },
-          { $set: { accepted: false, declined: true, updatedAt: new Date() } },
-          { collation: { locale: 'en', strength: 2 } },
-        );
+      await this.db.collection('terms_acceptance').updateMany(
+        {
+          handle: { $in: aliases },
+          $or: [{ accepted: { $ne: false } }, { declined: { $ne: true } }],
+        },
+        { $set: { accepted: false, declined: true, updatedAt: new Date() } },
+        { collation: { locale: 'en', strength: 2 } },
+      );
+  }
+
+  async completeErasure(telegramId: number, revision: number, aliases: string[]): Promise<void> {
+    // Reconcile once more before releasing the pending marker, including during restore.
+    await this.revokeLegacyAliases(aliases);
     await this.col.updateOne(
       { _id: telegramId, revision, declined: true },
       { $set: { cleanupPending: false } },

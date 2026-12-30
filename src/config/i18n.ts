@@ -777,6 +777,25 @@ export const translations: TranslationMap = {
     russian: 'Время истекло. Попробуй более короткий отрывок.',
     spanish: 'Se agotó el tiempo. Prueba un fragmento más corto.',
   },
+  stt_delivery_unknown: {
+    italian: 'Consegna della trascrizione non confermata. Controlla la chat prima di riprovare.',
+    english: 'Transcript delivery is unconfirmed. Check the chat before trying again.',
+    russian: 'Доставка расшифровки не подтверждена. Проверь чат перед повторной попыткой.',
+    spanish:
+      'No se confirmó la entrega de la transcripción. Revisa el chat antes de volver a intentarlo.',
+  },
+  stt_delivery_check: {
+    italian: '⚠️ Consegna da verificare',
+    english: '⚠️ Check delivery',
+    russian: '⚠️ Проверь доставку',
+    spanish: '⚠️ Verifica la entrega',
+  },
+  stt_delivery_failed: {
+    italian: 'Non ho potuto consegnare la trascrizione. Riprova sul messaggio originale.',
+    english: 'Could not deliver the transcript. Try again on the original message.',
+    russian: 'Не удалось доставить расшифровку. Повтори запрос на исходном сообщении.',
+    spanish: 'No se pudo entregar la transcripción. Repite la solicitud en el mensaje original.',
+  },
   stt_failed: {
     italian: 'Trascrizione non riuscita. Riprova tra poco.',
     english: 'Transcription failed. Try again shortly.',
@@ -807,11 +826,25 @@ export const translations: TranslationMap = {
     russian: 'TTS не настроен на этом бэкенде.',
     spanish: 'El TTS no está configurado en este backend.',
   },
+  voice_excluded: {
+    italian:
+      'Non posso leggere il messaggio citato. Rispondi a un testo accessibile in questo argomento.',
+    english: 'I cannot read the quoted message. Reply to an accessible text in this topic.',
+    russian: 'Не могу озвучить это сообщение. Ответь на доступный текст в этой теме.',
+    spanish: 'No puedo leer el mensaje citado. Responde a un texto accesible en este tema.',
+  },
   voice_none: {
     italian: 'Non trovo un messaggio da trasformare in vocale.',
     english: "Can't find a message to voice.",
     russian: 'Не нахожу сообщение для озвучки.',
     spanish: 'No encuentro un mensaje para convertir en voz.',
+  },
+  voice_requires_assembly: {
+    italian:
+      'Per leggere questo testo per intero serve FFmpeg sul server. La lettura non è stata avviata.',
+    english: 'Reading this entire text requires FFmpeg on the server. No audio was generated.',
+    russian: 'Для чтения всего текста нужен FFmpeg на сервере. Аудио не создано.',
+    spanish: 'Para leer el texto completo se necesita FFmpeg en el servidor. No se generó audio.',
   },
   voice_failed: {
     italian: 'La sintesi vocale è andata a male. Riprova.',

@@ -432,6 +432,9 @@ Add your own with `/addmode <description>` (the mode name is the first sentence)
   with one silent tail. If a part fails, the bot reports an error and discards the partial audio.
   FFmpeg is required for multipart readings. `TTS_MAX_CHARS` controls the size of each request
   and the threshold for spontaneous voice replies. `TTS_TIMEOUT_MS` applies per request.
+  The overall budget scales with the number of segments within a 15-minute action.
+  A blocked reply never switches to a different message. Automatic local STT can check
+  modulated audio with Whisper if TinyASR reports no speech and consent remains valid.
 - Multilingual: Both engines support language detection. TTS follows the chat language (it `im_nicola`, en
   `am_michael`, es `em_alex`; no Russian voice, so it falls back to the default).
 

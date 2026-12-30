@@ -183,21 +183,26 @@ export class SpeechWorker {
   async cancel(ctx: Context): Promise<void> {
     const id = ctx.callbackQuery?.data?.split('|')[1];
     if (!id || !ctx.chat || !ctx.from || !ctx.msg?.message_id) return;
-    const cancelled = await this.services.storage.speechJobs.cancel(
-      id,
-      {
-        botId: this.botId,
-        chatId: ctx.chat.id,
-        threadId: ctx.msg.message_thread_id ?? null,
-        actorId: ctx.from.id,
-      },
-      ctx.msg.message_id,
-    );
+    const repo = this.services.storage.speechJobs;
+    const scope = {
+      botId: this.botId,
+      chatId: ctx.chat.id,
+      threadId: ctx.msg.message_thread_id ?? null,
+      actorId: ctx.from.id,
+    };
+    const cancelled = await repo.cancel(id, scope, ctx.msg.message_id);
+    const uncertain = !cancelled && (await repo.unconfirmed(id, scope, ctx.msg.message_id));
     if (cancelled && this.active?.id === id) this.active.controller.abort();
     const language = await this.services.getLanguage(ctx.chat.id);
     const text =
-      this.services.localizer.t(cancelled ? 'stt_cancelled' : 'stt_inactive', {}, language) ?? '';
-    await ctx.answerCallbackQuery({ text }).catch(() => undefined);
+      this.services.localizer.t(
+        cancelled ? 'stt_cancelled' : uncertain ? 'stt_delivery_unknown' : 'stt_inactive',
+        {},
+        language,
+      ) ?? '';
+    await ctx
+      .answerCallbackQuery({ text, ...(uncertain ? { show_alert: true } : {}) })
+      .catch(() => undefined);
     if (cancelled)
       await ctx
         .editMessageText(text, { reply_markup: { inline_keyboard: [] } })
@@ -234,6 +239,8 @@ export class SpeechWorker {
   async runOnce(): Promise<void> {
     if (this.stopping || this.active) return;
     const repo = this.services.storage.speechJobs;
+    await this.refreshProgress();
+    if (this.stopping) return;
     const job = await repo.claim(this.botId, this.owner);
     if (!job) return;
     const id = job._id;
@@ -346,6 +353,57 @@ export class SpeechWorker {
     }
   }
 
+  /** Retry only edits to the progress receipt, never the transcript itself. */
+  private async refreshProgress(id?: string): Promise<void> {
+    const repo = this.services.storage.speechJobs;
+    const job = await repo.claimNotice(this.botId, id);
+    if (!job) return;
+    const progressId = job.progressId;
+    if (progressId && progressId !== job.receipt) {
+      const language = await this.services.getLanguage(job.chatId);
+      const signal = AbortSignal.timeout(8_000) as Parameters<Api['editMessageText']>[4];
+      try {
+        if (job.state === 'outcome_unknown' && job.deliveryKind !== 'document') {
+          // A lost response to an inline edit can mean this message already
+          // contains the transcript. Only replace its keyboard, never its text.
+          const label = this.services.localizer.t('stt_delivery_check', {}, language) ?? '⚠️';
+          await this.api.editMessageReplyMarkup(
+            job.chatId,
+            progressId,
+            {
+              reply_markup: { inline_keyboard: button(job._id, label) },
+            },
+            signal,
+          );
+        } else {
+          const key =
+            job.state === 'done'
+              ? 'stt_done'
+              : job.state === 'cancelled'
+                ? 'stt_cancelled'
+                : job.state === 'failed'
+                  ? 'stt_delivery_failed'
+                  : 'stt_delivery_unknown';
+          const text = this.services.localizer.t(key, {}, language);
+          if (!text) return;
+          await this.api.editMessageText(
+            job.chatId,
+            progressId,
+            text,
+            { reply_markup: { inline_keyboard: [] } },
+            signal,
+          );
+        }
+      } catch (error) {
+        // A missing progress message cannot be edited. A transient failure
+        // leaves noticeAt scheduled so another worker can finish after restart.
+        if (!definiteVoiceRejection(error) || (error as { error_code: number }).error_code === 429)
+          return;
+      }
+    }
+    await repo.acknowledgeNotice(job._id);
+  }
+
   private async finish(job: SpeechJob, result: SpeechResult, signal: AbortSignal): Promise<void> {
     const repo = this.services.storage.speechJobs;
     const language = await this.services.getLanguage(job.chatId);
@@ -354,32 +412,6 @@ export class SpeechWorker {
       job.chatId,
       speechResponse(result, { format: job.format, at: job.at }, language),
     );
-    if (
-      signal.aborted ||
-      !(await this.allowed(job)) ||
-      !(await repo.leaveRunning(job._id, this.owner, 'sending'))
-    )
-      return;
-    const stt = this.services.config.voice.stt;
-    const engine = result.engine ?? (stt.tinyAsr ? 'tinyasr' : 'whisper');
-    if (result.attempts)
-      await this.services.usage
-        .record({
-          handle: actorKey(job.actorId),
-          chatId: job.chatId,
-          provider: 'local',
-          model:
-            engine === 'mixed'
-              ? 'tinyasr+whisper'
-              : engine === 'tinyasr'
-                ? engine
-                : basename(stt.whisperModel),
-          audioSeconds: (result.durationMs ?? 0) / 1000,
-          transcriptionCalls: 1,
-          points: 500,
-        })
-        .catch(() => log.warn('speech accounting failed'));
-    if (signal.aborted || !(await this.allowed(job))) return repo.delivered(job._id, 'cancelled');
     let receipt: number;
     const reply_markup = { inline_keyboard: [] };
     const options = {
@@ -390,6 +422,17 @@ export class SpeechWorker {
     const sendSignal = AbortSignal.any([signal, AbortSignal.timeout(20_000)]) as Parameters<
       Api['sendDocument']
     >[3];
+    const kind = response.documentBuffer ? 'document' : job.progressId ? 'inline' : 'message';
+    if (
+      signal.aborted ||
+      !(await this.allowed(job)) ||
+      !(await repo.leaveRunning(job._id, this.owner, 'sending', kind))
+    )
+      return;
+    if (signal.aborted || !(await this.allowed(job)) || sendSignal?.aborted) {
+      await repo.delivered(job._id, 'cancelled');
+      return this.refreshProgress(job._id);
+    }
     try {
       if (response.documentBuffer) {
         const sent = await this.api.sendDocument(
@@ -399,16 +442,6 @@ export class SpeechWorker {
           sendSignal,
         );
         receipt = sent.message_id;
-        if (job.progressId)
-          await this.api
-            .editMessageText(
-              job.chatId,
-              job.progressId,
-              this.services.localizer.t('stt_done', {}, language) ?? '✓',
-              { reply_markup },
-              sendSignal,
-            )
-            .catch(() => undefined);
       } else if (job.progressId) {
         await this.api.editMessageText(
           job.chatId,
@@ -433,10 +466,15 @@ export class SpeechWorker {
         );
         receipt = sent.message_id;
       }
+      if (!Number.isSafeInteger(receipt) || receipt <= 0)
+        throw new Error('Unconfirmed Telegram receipt');
     } catch (error) {
       await repo.delivered(job._id, definiteVoiceRejection(error) ? 'failed' : 'outcome_unknown');
+      await Promise.all([this.account(job, result), this.refreshProgress(job._id)]);
       return;
     }
+    await repo.delivered(job._id, 'done', receipt);
+    await Promise.all([this.account(job, result), this.refreshProgress(job._id)]);
     log.info(
       {
         status: result.status,
@@ -446,6 +484,27 @@ export class SpeechWorker {
       },
       'speech job complete',
     );
-    await repo.delivered(job._id, 'done', receipt);
+  }
+
+  private async account(job: SpeechJob, result: SpeechResult): Promise<void> {
+    const stt = this.services.config.voice.stt;
+    const engine = result.engine ?? (stt.tinyAsr ? 'tinyasr' : 'whisper');
+    if (result.attempts)
+      await this.services.usage
+        .record({
+          handle: actorKey(job.actorId),
+          chatId: job.chatId,
+          provider: 'local',
+          model:
+            engine === 'mixed'
+              ? 'tinyasr+whisper'
+              : engine === 'tinyasr'
+                ? engine
+                : basename(stt.whisperModel),
+          audioSeconds: (result.durationMs ?? 0) / 1000,
+          transcriptionCalls: 1,
+          points: 500,
+        })
+        .catch(() => log.warn('speech accounting failed'));
   }
 }

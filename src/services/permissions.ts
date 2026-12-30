@@ -39,19 +39,23 @@ export class PermissionService {
 
   /** Load id-based runtime grants before Telegram starts accepting updates. */
   async initialize(): Promise<void> {
-    if (this.adminHandles?.length && !this.rootIds.length) {
-      log.error(
-        'Root grants disabled until ADMIN_TELEGRAM_IDS is configured. Run the identity migration report.',
-      );
-    }
-    if (this.allowedHandles?.length && !this.allowedIds.length) {
-      log.error(
-        'Legacy allowlist is restricted to administrators until ALLOWED_TELEGRAM_IDS is configured.',
-      );
-    }
     this.runtimeAdminIds.clear();
     for (const admin of await this.storage.botAdmins.list()) {
-      this.runtimeAdminIds.add(admin.telegramId);
+      if (Number.isSafeInteger(admin.telegramId) && admin.telegramId > 0)
+        this.runtimeAdminIds.add(admin.telegramId);
+    }
+    const admins = new Set([...this.rootIds, ...this.runtimeAdminIds]);
+    if (this.allowedHandles?.length && !this.allowedIds.length) {
+      throw new Error('Legacy allowlist needs ALLOWED_TELEGRAM_IDS before polling.');
+    }
+    if (await this.storage.bans.hasPendingLegacyBans()) {
+      throw new Error('Active legacy bans need verification. Run the identity migration report.');
+    }
+    if (this.adminHandles?.length || admins.size) {
+      for (const id of admins) {
+        if (!(await this.storage.bans.isBanned(actorKey(id)))) return;
+      }
+      throw new Error('No eligible administrator. Verify ADMIN_TELEGRAM_IDS before polling.');
     }
   }
 

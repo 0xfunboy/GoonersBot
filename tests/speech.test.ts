@@ -553,3 +553,59 @@ describe('speech contracts', () => {
     expect(definiteVoiceRejection(new Error('timeout'))).toBe(false);
   });
 });
+
+describe('consent continuity in the foreground', () => {
+  it('drops a provider result if the author revokes after the final callback', async () => {
+    const { input, revision, transcribeSpeech } = turn({
+      messageText: 'confronta entrambi',
+      repliedAudioBuffer: Buffer.from('x'),
+      repliedMediaKind: 'voice',
+    });
+    input.context.repliedToTelegramId = 7;
+    transcribeSpeech.mockImplementationOnce(async (_buffer, opts) => {
+      expect(await opts.allowed()).toBe(true);
+      revision.mockImplementation(async (id: number) => (id === 7 ? null : 1));
+      return spoken;
+    });
+    const result = await processTurnSpeech(input, 'italian', true);
+    expect(result?.text).toBe('stt_revoked');
+    expect(input.message.speechSegments).toBeUndefined();
+    expect(input.message.speechResults).toBeUndefined();
+    expect(input.message.repliedAudioBuffer).toBeUndefined();
+  });
+  it('does not reuse text from a previous consent revision in one update', async () => {
+    const { input, revision, transcribeSpeech } = turn({
+      repliedAudioBuffer: Buffer.from('x'),
+      repliedMediaKind: 'voice',
+    });
+    input.context.repliedToTelegramId = 7;
+    expect((await transcriptFor(input, 'reply')).text).toBe(spoken.text);
+    revision.mockImplementation(async (id: number) => (id === 7 ? 2 : 1));
+    expect(await transcriptFor(input, 'reply')).toMatchObject({
+      status: 'cancelled',
+      cause: 'revoked',
+      text: '',
+    });
+    expect(input.message.speechResults).toBeUndefined();
+    expect(transcribeSpeech).toHaveBeenCalledOnce();
+  });
+  it('cannot rebind a downloaded reply after revoke and re-accept', async () => {
+    const { input, revision, transcribeSpeech } = turn();
+    input.context.repliedToTelegramId = 7;
+    const ctx = {
+      message: { reply_to_message: { from: { id: 7 }, voice: { file_id: 'mock' } } },
+      api: { getFile: async () => ({ file_path: 'voice.ogg' }) },
+    } as unknown as Context;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('audio')),
+    );
+    expect(await loadTurnMedia(ctx, input, { voice: true, image: true })).toBeUndefined();
+    revision.mockImplementation(async (id: number) => (id === 7 ? 2 : 1));
+    expect(await transcriptFor(input, 'reply')).toMatchObject({
+      status: 'cancelled',
+      cause: 'revoked',
+    });
+    expect(transcribeSpeech).not.toHaveBeenCalled();
+  });
+});

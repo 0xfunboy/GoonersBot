@@ -11,7 +11,7 @@ import {
   buildPerson,
   scopedReply,
 } from './context.js';
-import { loadTurnMedia } from './speech.js';
+import { loadTurnMedia, speechStillAllowed } from './speech.js';
 import { localizeResponse, sendResponse, scheduleDelete } from './render.js';
 import { termsKeyboard, termsHeader } from './handlers/shared.js';
 import { parseArgs } from '../utils/args.js';
@@ -325,6 +325,7 @@ async function finish(
         return;
       }
       const localized = await localizeResponse(services, prepared.input.context.chatId, response);
+      if (!(await speechStillAllowed(prepared.input))) return;
       sending = true;
       const sent =
         response.newsDelivery && response.rawText

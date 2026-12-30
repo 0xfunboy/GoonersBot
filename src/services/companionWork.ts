@@ -24,7 +24,11 @@ import {
   taskRetryResumeAt,
 } from '../companion/tasks/contracts.js';
 import { requestedActionsFromUnderstanding } from '../companion/context/contracts.js';
-import type { CompanionTaskRepository } from '../companion/tasks/repository.js';
+import {
+  ClarificationCapacityError,
+  QUESTION_LIFETIME_MS,
+  type CompanionTaskRepository,
+} from '../companion/tasks/repository.js';
 import type { TaskExecutionContext } from '../companion/tasks/service.js';
 import { runDurableAction } from '../companion/tasks/steps.js';
 import type { ToolExecutionOutput } from '../agent/types.js';
@@ -218,29 +222,35 @@ export class CompanionWorkService implements VisibleWorkReader {
     updateId: number;
   }): Promise<string | undefined> {
     if (!this.deps.enabled || !this.api) return undefined;
-    const task = await this.tasks.enqueue({
-      key: `telegram:${input.botId}:${input.updateId}:clarification`,
-      contract: createRequestContract({
-        goal: input.request.slice(0, 12_000),
-        actorTelegramId: input.person.telegramId,
-        chatId: input.context.chatId,
-        ...(input.context.threadId !== undefined ? { threadId: input.context.threadId } : {}),
-        ...(input.context.messageId !== undefined ? { messageId: input.context.messageId } : {}),
-      }),
-      payload: {
-        input: {
-          request: input.request,
-          person: input.person,
-          context: input.context,
-          language: input.language,
-          recentMessages: [],
+    const task = await this.tasks
+      .enqueue({
+        key: `telegram:${input.botId}:${input.updateId}:clarification`,
+        contract: createRequestContract({
+          goal: input.request.slice(0, 12_000),
+          actorTelegramId: input.person.telegramId,
+          chatId: input.context.chatId,
+          ...(input.context.threadId !== undefined ? { threadId: input.context.threadId } : {}),
+          ...(input.context.messageId !== undefined ? { messageId: input.context.messageId } : {}),
+        }),
+        payload: {
+          input: {
+            request: input.request,
+            person: input.person,
+            context: input.context,
+            language: input.language,
+            recentMessages: [],
+          },
+          groupPlan: currentGroupPlan() ?? 'free',
+          pending: { prompt: input.prompt },
         },
-        groupPlan: currentGroupPlan() ?? 'free',
-        pending: { prompt: input.prompt },
-      },
-      replaySafe: true,
-    });
-    return task.id;
+        replaySafe: true,
+      })
+      .catch((error: unknown) => {
+        // The visible clarification still goes out if its private queue is full.
+        if (error instanceof ClarificationCapacityError) return undefined;
+        throw error;
+      });
+    return task?.id;
   }
 
   private async pendingTask(person: Person, context: ChatContext) {
@@ -250,7 +260,8 @@ export class CompanionWorkService implements VisibleWorkReader {
     ).filter(
       (task) =>
         Boolean(task.payload['pending']) &&
-        !['cancelled', 'completed', 'failed'].includes(task.status),
+        task.createdAt.getTime() > Date.now() - QUESTION_LIFETIME_MS &&
+        ['waiting_for_user', 'queued', 'running'].includes(task.status),
     );
     const exact = tasks.filter(
       (task) =>
@@ -527,6 +538,14 @@ export class CompanionWorkService implements VisibleWorkReader {
     );
     if (!selected || operations.filter((item) => item.kind !== 'status').length > 1) return null;
     let task = tasks.find((candidate) => candidate.id === selected.id)!;
+    if (
+      task.reason === 'clarification_expired' ||
+      (task.payload['pending'] && task.createdAt.getTime() <= Date.now() - QUESTION_LIFETIME_MS)
+    ) {
+      return isItalian(language)
+        ? 'La richiesta di chiarimento è scaduta. Scrivimi di nuovo cosa vuoi fare.'
+        : 'The clarification request expired. Please send your request again.';
+    }
     const replies: string[] = [];
     for (const operation of operations) {
       if (operation.kind === 'status') {
@@ -611,6 +630,14 @@ export class CompanionWorkService implements VisibleWorkReader {
         action,
       });
       if (!updated) {
+        if (action === 'pause') {
+          replies.push(
+            isItalian(language)
+              ? 'Pausa non applicata. Il lavoro è cambiato o un invio è ancora in corso. Controlla /lavori e riprova.'
+              : 'Could not pause. The task changed or a delivery is in progress. Check /tasks and try again.',
+          );
+          break;
+        }
         replies.push(
           isItalian(language)
             ? "Non posso riprendere questa versione: il lavoro è cambiato oppure c'è un'esecuzione precedente da verificare."

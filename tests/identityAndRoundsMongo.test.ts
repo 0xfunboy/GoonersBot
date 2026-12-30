@@ -335,6 +335,10 @@ describe.skipIf(!binary)('disposable Mongo, identity, game events and mining rec
       facets: [{ sourceMessageIds: [101] }, { sourceMessageIds: [102] }],
       version: 1,
     });
+    const legacy = local.collection('terms_acceptance');
+    await legacy.insertMany(
+      ['@A', '@irrelevant'].map((handle) => ({ handle, accepted: true, declined: false })),
+    );
     const callback = vi
       .fn()
       .mockRejectedValueOnce(new Error('interrupted'))
@@ -344,6 +348,14 @@ describe.skipIf(!binary)('disposable Mongo, identity, game events and mining rec
     );
     expect(await terms.hasAccepted(42)).toBe(false);
     expect(await terms.pendingErasures()).toHaveLength(1);
+    expect(await legacy.findOne({ handle: '@A' })).toMatchObject({
+      accepted: false,
+      declined: true,
+    });
+    expect(await legacy.findOne({ handle: '@irrelevant' })).toMatchObject({
+      accepted: true,
+      declined: false,
+    });
     await new TermsService(storage, callback).recoverPending();
     expect(await terms.pendingErasures()).toHaveLength(0);
     expect(await memoryPrivacy.allowsSources(chatId, [101])).toBe(false);

@@ -113,8 +113,32 @@ function speechKind(kind: IncomingMessage['currentMediaKind']): boolean {
   return kind === 'voice' || kind === 'audio' || kind === 'video' || kind === 'video_note';
 }
 
+type Revision = { id: number; revision: number };
+// Keep the original consent revisions for this update only. These references are never
+// serialized with conversation history, model input or the work queue.
+const pinnedRevisions = new WeakMap<IncomingMessage, Revision[]>();
+
+export async function speechStillAllowed({
+  services,
+  message,
+  context,
+  person,
+}: Turn): Promise<boolean> {
+  const snapshot = pinnedRevisions.get(message);
+  if (!snapshot) return true;
+  if (services.isApproved(person, context) && (await activeConsent(services, snapshot, context)))
+    return true;
+  delete message.speechSegments;
+  delete message.speechResults;
+  delete message.audioBuffer;
+  delete message.repliedAudioBuffer;
+  delete message.videoBuffer;
+  delete message.repliedVideoBuffer;
+  return false;
+}
+
 export async function speechConsent({ services, person, context, message }: Turn, source: Source) {
-  if (source === 'reply' && message.repliedMediaForwarded) return;
+  if (source === 'reply' && (context.replyExcluded || message.repliedMediaForwarded)) return;
   const actors = [person.telegramId];
   if (
     source === 'reply' &&
@@ -133,7 +157,15 @@ export async function speechConsent({ services, person, context, message }: Turn
     ),
   );
   if (revisions.some((revision) => !Number.isSafeInteger(revision))) return;
-  return actors.map((id, i) => ({ id, revision: revisions[i]! }));
+  const snapshot = actors.map((id, i) => ({ id, revision: revisions[i]! }));
+  const pinned = pinnedRevisions.get(message) ?? [];
+  for (const actor of snapshot) {
+    const prior = pinned.find((item) => item.id === actor.id);
+    if (prior && prior.revision !== actor.revision) return;
+    if (!prior) pinned.push(actor);
+  }
+  pinnedRevisions.set(message, pinned);
+  return snapshot;
 }
 
 /** Covers ordinary dialogue, comparison and visual-only commands as well as speech.
@@ -147,10 +179,13 @@ export async function loadTurnMedia(
   const metadata = buildIncomingMessageMetadata(ctx);
   const kind = metadata.repliedMediaKind;
   const protectedReply = !options.skipReplyMedia && (speechKind(kind) || kind === 'animation');
-  const consent = protectedReply
-    ? await speechConsent({ ...turn, message: metadata }, 'reply')
-    : undefined;
-  if (protectedReply && !consent) return { text: 'stt_revoked' };
+  const protectedCurrent = !options.skipCurrentMedia && speechKind(metadata.currentMediaKind);
+  if (protectedReply && metadata.repliedMediaForwarded) return { text: 'stt_revoked' };
+  const consent =
+    protectedReply || protectedCurrent
+      ? await speechConsent(turn, protectedReply ? 'reply' : 'current')
+      : undefined;
+  if ((protectedReply || protectedCurrent) && !consent) return { text: 'stt_revoked' };
   const downloaded = await buildIncomingMessage(ctx, options);
   if (consent && !(await activeConsent(turn.services, consent, turn.context)))
     return { text: 'stt_revoked' };
@@ -197,7 +232,10 @@ export async function transcriptFor(
   const forwarded = current ? message.currentMediaForwarded : message.repliedMediaForwarded;
   const sender = current ? person.telegramId : context.repliedToTelegramId;
   const existing = message.speechResults?.find((item) => item.source === source);
-  if (existing) return existing; // bounded to this update only
+  if (existing)
+    return (await speechStillAllowed(turn))
+      ? existing
+      : emptySpeech(source, 'cancelled', 'revoked');
   if (
     remote &&
     (context.isGroup ||
@@ -229,6 +267,8 @@ export async function transcriptFor(
     signal: turn.signal,
     allowed,
   });
+  // A provider can finish after the final consent callback. Discard its result on revocation.
+  if (!(await speechStillAllowed(turn))) return emptySpeech(source, 'cancelled', 'revoked');
   (message.speechResults ??= []).push(result);
   if (result.status === 'ok') (message.speechSegments ??= []).push(...result.segments);
   log.info(
@@ -327,6 +367,7 @@ export async function processTurnSpeech(
   }
   if (current) {
     const result = await transcriptFor(turn, 'current');
+    if (result.cause === 'revoked') return { text: 'stt_revoked' };
     if (
       result.status !== 'ok' &&
       !message.messageText.replace(/@\w+/g, '').trim() &&
@@ -336,6 +377,7 @@ export async function processTurnSpeech(
   }
   if (reply) {
     const result = await transcriptFor(turn, 'reply');
+    if (result.cause === 'revoked') return { text: 'stt_revoked' };
     if (
       result.status !== 'ok' &&
       /\b(?:trascriv\w*|trascrizione|transcrib\w*|traduci|translate|riassumi|summari[sz]e)\b/iu.test(

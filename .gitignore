@@ -46,6 +46,8 @@ vendor/
 
 # runtime approval store (chat/user ids)
 data/approved.json
+data/approved.json.initialized
+data/approved.json.*.tmp
 
 # Browser session jar used by link-media (must remain a mounted/local secret)
 data/link-media.cookies.txt

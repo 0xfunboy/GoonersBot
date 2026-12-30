@@ -203,8 +203,8 @@ describe('natural voice source selection', () => {
   });
 
   it.each([
-    [60_000, 240_000],
-    [280_000, 290_000],
+    [60_000, 900_000],
+    [280_000, 900_000],
     [900_000, 900_000],
   ])('budgets longer synthesis for timeout %d', (timeoutMs, expected) => {
     expect(

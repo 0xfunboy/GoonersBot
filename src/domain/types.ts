@@ -26,6 +26,8 @@ export interface ChatContext {
   isGroup: boolean;
   isBotMentioned: boolean;
   isGroupAdmin: boolean;
+  /** A reply was present but its source is unavailable. Never substitute recent history. */
+  replyExcluded?: boolean;
   /** handle of the user whose message was replied to, if any */
   repliedToUserHandle?: string | undefined;
   /** immutable Telegram id of the replied-to user, if any */

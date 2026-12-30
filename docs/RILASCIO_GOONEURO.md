@@ -2,6 +2,14 @@
 
 Revisione di partenza `ed01b60`. Lavoro locale del 29–30 dicembre 2026. Consultare il [piano completo](PIANO_GOONEURO.md), il [registro di esecuzione](AVANZAMENTO_GOONEURO.md) e il [catalogo dei comandi](COMMANDS.md). La versione in esercizio resta invariata. Il pacchetto contiene i sorgenti, gli strumenti, le prove e la compilazione. Occorrono dipendenze, servizi locali, modelli e configurazione separati.
 
+## Protezione della versione operativa
+
+La build ordinaria scrive soltanto in una directory dist nuova, vuota o con il marcatore di sviluppo. L'archivio prodotto da `pnpm verify:release --package` rimuove il marcatore prima delle prove e della consegna. Per un aggiornamento generare sempre un pacchetto in una directory privata nuova. Verificare che il runtime attuale resti identico. Conservare separatamente le impronte del rilascio, il codice, le dipendenze e i dati persistenti. Configurare `APPROVED_STORE_PATH` come percorso assoluto se lo stato è condiviso fra installazioni. Il file di inizializzazione affianca il registro e va incluso nel ripristino.
+
+Per il passaggio agli ID seguire [la procedura di verifica](IDENTITA_GOONEURO.md). Eseguire `--check` su una copia prima della promozione, poi `--check-rollback` prima di un rientro storico insieme alla verifica separata di privilegi e ban. Arrestare l'ingresso, attendere la chiusura dei lavori, scambiare le directory complete sullo stesso volume e verificare l'avvio di un solo processo di polling. Conservare la versione precedente per il ripristino. Evitare di estrarre file sopra la directory attiva.
+
+Il controllo di rilascio confronta le 34 famiglie offline con il riferimento di dicembre in `scripts/regression/cortex-baseline.json`, controlla i risultati di ogni sonda prodotto e Cortex e blocca operazioni vietate. Per il modello effettivo continuano a servire previsioni indipendenti.
+
 ## Percorsi da provare in Telegram
 
 | Obiettivo | Azione | Risultato atteso |
@@ -36,7 +44,7 @@ La sequenza compila, controlla tipi del prodotto e degli strumenti, applica ESLi
 
 - L'esecuzione di `pnpm evaluate:cortex` senza parametri valuta esclusivamente il ripiego deterministico. Verifica gli effetti vietati e stampa l'accuratezza. Per una comparazione con decisioni indipendenti usare `node --import tsx scripts/evaluate-cortex.ts --inputs` e, dopo la raccolta autorizzata, `pnpm evaluate:cortex candidato.json riferimento.json`. Ogni file è un oggetto con chiavi ID e valori nello schema delle decisioni Cortex. Con il candidato, il comando fallisce sotto il 95% sui casi univoci, per violazioni e per cali di oltre due punti per famiglia. Esaminare a mano i casi poco rappresentati e validare le etichette prima del pilota.
 - `pnpm verify:load` avanza un orologio virtuale per 1.440 minuti. `pnpm verify:load --realtime` distribuisce gli stessi stimoli nell'arco di una giornata. Il test copre esecutore, quote e ricevute simulate. Non misura il tempo di risposta di Telegram o dei modelli. Per il rilascio serve anche un ambiente dedicato con carico misto reale.
-- `pnpm verify:restore` ricostruisce quattro collezioni sintetiche in un secondo database. Il registro post-copia riproduce revoche e ricevute. Un messaggio successivo alla copia ed esterno al registro va deliberatamente perso. Per la produzione definire il registro durevole esterno, provare un backup completo autorizzato e misurare perdita e durata reali.
+- `pnpm verify:restore` ricostruisce cinque collezioni sintetiche, compresa terms_acceptance per il controllo delle revoche storiche, in un secondo database. Il registro post-copia riproduce revoche e ricevute. Un messaggio successivo alla copia ed esterno al registro va deliberatamente perso. Per la produzione definire il registro durevole esterno, provare un backup completo autorizzato e misurare perdita e durata reali.
 - Per riprodurre le 100 clip sintetiche servono libespeak-ng, FFmpeg e il motore locale con i pesi. In un checkout di prova senza .env eseguire `python3 scripts/synthetic-speech.py /tmp/corpus-nuovo` con directory ancora inesistente e poi `pnpm evaluate:speech /tmp/corpus-nuovo vendor/models/ggml-base.bin auto`. Un manifest autorizzato contiene righe con file, language, text, split (dev o holdout), name e hour opzionali. Per la comparazione italiana filtrare le righe con language uguale a it e split uguale a holdout in una copia, poi eseguire con lingua auto e it. Il punteggio confronta letteralmente parole e numeri. Il riconoscimento di una cifra e della stessa ora scritta in lettere può differire. Nessun identificativo personale deve entrare nei report distribuiti.
 
 ### Confrontare due fasi del pilota

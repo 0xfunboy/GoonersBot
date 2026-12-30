@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Api, Context } from 'grammy';
 import type { SpeechOptions, SpeechCheckpoint } from '../src/providers/voice/stt.js';
 import type { SpeechJob } from '../src/storage/repositories/speechJobs.js';
@@ -22,7 +22,8 @@ function fixture() {
   const getFile = vi.fn().mockResolvedValue({ file_path: 'audio/1' });
   const sendDocument = vi.fn().mockResolvedValue({ message_id: 842 });
   const editMessageText = vi.fn().mockResolvedValue({});
-  const api = { getFile, sendDocument, editMessageText } as unknown as Api;
+  const editMessageReplyMarkup = vi.fn().mockResolvedValue({});
+  const api = { getFile, sendDocument, editMessageText, editMessageReplyMarkup } as unknown as Api;
   const ctx = {
     api,
     me: { id: 3 },
@@ -48,9 +49,12 @@ function fixture() {
   const jobs = {
     enqueue: vi.fn().mockResolvedValue(true),
     claim: vi.fn(),
+    claimNotice: vi.fn().mockResolvedValue(null),
+    acknowledgeNotice: vi.fn(),
     attach: vi.fn(),
     release: vi.fn(),
     cancel: vi.fn().mockResolvedValue(false),
+    unconfirmed: vi.fn().mockResolvedValue(false),
     renew: vi.fn().mockResolvedValue(true),
     delivered: vi.fn(),
     leaveRunning: vi.fn(async (_id: string, _owner: string, state: string) => state === 'sending'),
@@ -101,6 +105,7 @@ function fixture() {
     getFile,
     sendDocument,
     editMessageText,
+    editMessageReplyMarkup,
     transcribeSpeech,
     prepare,
     ctx,
@@ -312,6 +317,9 @@ describe('durable local speech work', () => {
 
 describe.skipIf(!process.env['GOONEURO_TEST_MONGOD'])('isolated Mongo speech queue', () => {
   const getDb = useIsolatedMongo();
+  beforeEach(async () => {
+    await getDb().collection('speech_jobs').deleteMany({});
+  });
   it('fences stale owners, resumes completed windows once and suppresses ambiguous sends', async () => {
     const db = getDb();
     const repo = new SpeechJobsRepo(db);
@@ -336,6 +344,165 @@ describe.skipIf(!process.env['GOONEURO_TEST_MONGOD'])('isolated Mongo speech que
     expect(document?.fileId).toBeUndefined();
     expect(await repo.claim(3, 'c')).toBeNull();
   });
+  it('quarantines interrupted document sends after the delivery deadline and edits only the existing notice', async () => {
+    const db = getDb();
+    const repo = new SpeechJobsRepo(db);
+    const coll = db.collection<SpeechJob>('speech_jobs');
+    const f = fixture();
+    const { job } = await f.prepare();
+    job._id = 'interrupted';
+    await repo.enqueue(job);
+    await repo.attach(job._id, 33);
+    expect((await repo.claim(3, 'a'))?._id).toBe(job._id);
+    expect(await repo.leaveRunning(job._id, 'a', 'sending', 'document')).toBe(true);
+    expect(await repo.claimNotice(3)).toBeNull();
+    await coll.updateOne({ _id: job._id }, { $set: { sendingUntil: new Date(0) } });
+    expect(await repo.claimNotice(4)).toBeNull();
+    const fresh = new SpeechJobsRepo(db);
+    Object.assign(f.input.services.storage, { speechJobs: fresh });
+    await f.worker.runOnce();
+    await f.worker.runOnce();
+    expect(f.getFile).not.toHaveBeenCalled();
+    expect(f.sendDocument).not.toHaveBeenCalled();
+    expect(f.editMessageText).toHaveBeenCalledTimes(1);
+    expect(f.editMessageText).toHaveBeenCalledWith(
+      -3,
+      33,
+      'stt_delivery_unknown',
+      expect.anything(),
+      expect.anything(),
+    );
+    const row = await coll.findOne({ _id: job._id });
+    expect(row?.state).toBe('outcome_unknown');
+    expect(row?.noticeAt).toBeUndefined();
+    expect(row?.fileId).toBeUndefined();
+    expect(row?.checkpoint).toBeUndefined();
+    expect(await repo.claim(3, 'next')).toBeNull();
+  });
+  it('permits a single progress edit across workers even if both notice the same interrupted send', async () => {
+    const db = getDb();
+    const repo = new SpeechJobsRepo(db);
+    const { job } = await fixture().prepare();
+    await repo.enqueue(job);
+    await repo.attach(job._id, 33);
+    await repo.claim(3, 'a');
+    await repo.leaveRunning(job._id, 'a', 'sending', 'document');
+    await db
+      .collection<SpeechJob>('speech_jobs')
+      .updateOne({ _id: job._id }, { $set: { sendingUntil: new Date(0) } });
+    const second = new SpeechJobsRepo(db);
+    const results = await Promise.all([repo.claimNotice(3), second.claimNotice(3)]);
+    expect(results.filter(Boolean)).toHaveLength(1);
+    expect(await second.claim(3, 'b')).toBeNull();
+  });
+  it('conserves a possibly committed inline transcript when a response was lost', async () => {
+    const db = getDb();
+    const repo = new SpeechJobsRepo(db);
+    const coll = db.collection<SpeechJob>('speech_jobs');
+    const f = fixture();
+    const { job } = await f.prepare();
+    job._id = 'inline';
+    await repo.enqueue(job);
+    await repo.attach(job._id, 34);
+    expect((await repo.claim(3, 'a'))?._id).toBe(job._id);
+    expect(await repo.leaveRunning(job._id, 'a', 'sending', 'inline')).toBe(true);
+    // Simulate older deployments where sending had neither lease nor metadata.
+    await coll.updateOne(
+      { _id: job._id },
+      { $set: { createdAt: new Date(0) }, $unset: { sendingUntil: '', deliveryKind: '' } },
+    );
+    Object.assign(f.input.services.storage, { speechJobs: repo });
+    await f.worker.runOnce();
+    expect(f.editMessageText).not.toHaveBeenCalled();
+    expect(f.editMessageReplyMarkup).toHaveBeenCalledTimes(1);
+    expect(f.editMessageReplyMarkup).toHaveBeenCalledWith(
+      -3,
+      34,
+      {
+        reply_markup: {
+          inline_keyboard: [[{ text: 'stt_delivery_check', callback_data: 'stt_cancel|inline' }]],
+        },
+      },
+      expect.anything(),
+    );
+    expect((await coll.findOne({ _id: job._id }))?.state).toBe('outcome_unknown');
+    const answerCallbackQuery = vi.fn().mockResolvedValue({});
+    const callback = {
+      chat: { id: -3 },
+      msg: { message_thread_id: 44, message_id: 34 },
+      callbackQuery: { data: 'stt_cancel|inline' },
+      answerCallbackQuery,
+    };
+    await f.worker.cancel({ ...callback, from: { id: 42 } } as unknown as Context);
+    expect(answerCallbackQuery).toHaveBeenLastCalledWith({
+      text: 'stt_delivery_unknown',
+      show_alert: true,
+    });
+    await f.worker.cancel({ ...callback, from: { id: 43 } } as unknown as Context);
+    expect(answerCallbackQuery).toHaveBeenLastCalledWith({ text: 'stt_inactive' });
+  });
+  it('reconciles an accepted file after a crash before updating progress and retries only the idempotent edit', async () => {
+    const db = getDb();
+    const repo = new SpeechJobsRepo(db);
+    const coll = db.collection<SpeechJob>('speech_jobs');
+    const f = fixture();
+    const { job } = await f.prepare();
+    job._id = 'receipt';
+    await repo.enqueue(job);
+    await repo.attach(job._id, 35);
+    await repo.claim(3, 'a');
+    await repo.leaveRunning(job._id, 'a', 'sending', 'document');
+    await repo.delivered(job._id, 'done', 1234);
+    Object.assign(f.input.services.storage, { speechJobs: repo });
+    f.editMessageText.mockRejectedValueOnce(new Error('connection lost'));
+    await f.worker.runOnce();
+    expect(await repo.claimNotice(3)).toBeNull();
+    await coll.updateOne({ _id: job._id }, { $set: { noticeAt: new Date(0) } });
+    await f.worker.runOnce();
+    expect(f.sendDocument).not.toHaveBeenCalled();
+    expect(f.editMessageText).toHaveBeenCalledTimes(2);
+    expect(f.editMessageText).toHaveBeenLastCalledWith(
+      -3,
+      35,
+      'stt_done',
+      expect.anything(),
+      expect.anything(),
+    );
+    expect(await coll.findOne({ _id: job._id })).toMatchObject({ state: 'done', receipt: 1234 });
+    expect(await repo.claimNotice(3)).toBeNull();
+  });
+  it.each([
+    [400, 'failed', 'stt_delivery_failed'],
+    [504, 'outcome_unknown', 'stt_delivery_unknown'],
+  ] as const)(
+    'closes the progress message after a transport error %i, and never retries the send',
+    async (error_code, state, notice) => {
+      const db = getDb();
+      const f = fixture();
+      const { job } = await f.prepare();
+      const repo = new SpeechJobsRepo(db);
+      Object.assign(f.input.services.storage, { speechJobs: repo });
+      job._id = 'failure' + error_code;
+      await repo.enqueue(job);
+      await repo.attach(job._id, 36);
+      f.sendDocument.mockRejectedValueOnce({ error_code });
+      await f.worker.runOnce();
+      await f.worker.runOnce();
+      expect(f.sendDocument).toHaveBeenCalledTimes(1);
+      expect(f.record).toHaveBeenCalledTimes(1);
+      expect(f.editMessageText).toHaveBeenLastCalledWith(
+        -3,
+        36,
+        notice,
+        expect.anything(),
+        expect.anything(),
+      );
+      expect((await db.collection<SpeechJob>('speech_jobs').findOne({ _id: job._id }))?.state).toBe(
+        state,
+      );
+      expect(await repo.claimNotice(3)).toBeNull();
+    },
+  );
   it('requires the originating receipt to cancel and purges the checkpoint on revocation of a quoted sender', async () => {
     const db = getDb();
     const repo = new SpeechJobsRepo(db);

@@ -60,6 +60,28 @@ function decision(over: Partial<CortexDecision> = {}): CortexDecision {
 }
 
 describe('Cortex', () => {
+  it.each(['RTX 5090 prezzo', 'Frieren storia autore', 'One Piece latest episode'])(
+    'preserves the additional search for %s',
+    (query) => {
+      const input = decision({
+        toolCalls: [
+          { tool: 'anime_knowledge', query: 'Frieren', reason: 'data di uscita' },
+          { tool: 'web_search', query, reason: 'seconda domanda' },
+          { tool: 'web_search', query: 'Frieren latest episode', reason: 'stesso obiettivo' },
+        ],
+      });
+      const result = normalizeDecision(
+        input,
+        ['web_search', 'anime_knowledge'],
+        'Quando esce Frieren? Cerca anche ' + query,
+      );
+      expect(result.toolCalls).toEqual(input.toolCalls.slice(0, 2));
+      const turn = cortexToTurnEvaluation({ ...result, source: 'llm' }, true);
+      expect(turn.providerRequests).toContain('web_search');
+      expect(turn.searchQuery).toBe(query);
+      expect(shouldUseTerminalAgentRuntime(result, false, turn.providerRequests)).toBe(true);
+    },
+  );
   it('routes an explicit public page audit to passive page_scan', () => {
     const out = fallbackCortex({
       currentMessage:

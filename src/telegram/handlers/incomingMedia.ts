@@ -5,7 +5,12 @@ import type { Env } from '../../config/env.js';
 import { inRollout } from '../../config/rollout.js';
 import { mediaCostFlags, type TurnBudget } from '../turnBudget.js';
 import { sendResponse, localizeResponse } from '../render.js';
-import { directSpeechRequest, loadTurnMedia, processTurnSpeech } from '../speech.js';
+import {
+  directSpeechRequest,
+  loadTurnMedia,
+  processTurnSpeech,
+  speechStillAllowed,
+} from '../speech.js';
 import { prepareSpeech } from '../speechJobs.js';
 import { currentMediaUnavailableMarker, shouldInspectRepliedMedia } from './mediaRouting.js';
 
@@ -108,7 +113,9 @@ export async function prepareIncomingMedia({
     message.audioBuffer = undefined;
     message.repliedAudioBuffer = undefined;
     if (directSpeech) {
-      await sendResponse(ctx, await localizeResponse(services, context.chatId, directSpeech));
+      const localized = await localizeResponse(services, context.chatId, directSpeech);
+      if (await speechStillAllowed({ message, context, services, person }))
+        await sendResponse(ctx, localized);
       return null;
     }
   }

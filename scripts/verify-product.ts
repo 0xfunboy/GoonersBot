@@ -182,6 +182,7 @@ export async function verifyProduct(uri: string, directory: string) {
           TELEGRAM_API_ROOT: root,
           TELEGRAM_BOT_TOKEN: '555:offline-fixture',
           ADMIN_TELEGRAM_IDS: '123',
+          APPROVED_STORE_PATH: resolve(directory, 'approved.json'),
           MONGO_URI: uri,
           MONGO_DB: name,
           LLM_BASE_URL: root,

@@ -60,7 +60,7 @@ import { cacheGeneratedImagePrompt } from '../../services/imagePromptCache.js';
 import { cacheCodeSnippet } from '../../services/codeSnippetCache.js';
 import { isRefusal } from '../../services/modelRouter.js';
 import { ImageProgressReporter } from '../imageProgress.js';
-import { definiteVoiceRejection } from '../speech.js';
+import { definiteVoiceRejection, speechStillAllowed } from '../speech.js';
 import { handleActiveGames } from './activeGames.js';
 import { loadMessageHistory } from './messageHistory.js';
 import { prepareIncomingMedia } from './incomingMedia.js';
@@ -307,6 +307,7 @@ async function processMessage(
     bypassGroupPlan,
   });
   if (!media) return;
+  const speechTurn = { message, services, context, person };
   const { language, authoredTextBeforeMedia, wasVoice } = media;
 
   // Link-media rehost: if the message has media URLs, download and re-upload them as Telegram
@@ -492,6 +493,7 @@ async function processMessage(
     return;
   }
 
+  if (!(await speechStillAllowed(speechTurn))) return;
   const decision = await services.autoengage.decide(
     {
       person,
@@ -616,6 +618,7 @@ async function processMessage(
   try {
     const preferences = await services.storage.chats.get?.(context.chatId);
     const topicReplyLimit = preferences?.topicReplyLimits?.[String(context.threadId ?? 'main')];
+    if (!(await speechStillAllowed(speechTurn))) return;
     const outcome = await services.reply.generateReply({
       ...(topicReplyLimit ? { topicReplyLimit } : {}),
       ...(ctx.me?.id !== undefined ? { botId: ctx.me.id } : {}),
@@ -644,6 +647,7 @@ async function processMessage(
       onImageProgress,
     });
     meter.outcome = outcome;
+    if (!(await speechStillAllowed(speechTurn))) return;
     if (outcome.suppressed) {
       await (imageProgressReporter as ImageProgressReporter | null)
         ?.delete()
@@ -814,6 +818,7 @@ async function processMessage(
       let voiceSent = false;
       if (wantVoiceReply) {
         const ogg = await services.tts.synth(textToSend, language);
+        if (!(await speechStillAllowed(speechTurn))) return;
         if (ogg) {
           try {
             const sent = await ctx.replyWithVoice(new InputFile(ogg), replyOpts);
@@ -1131,6 +1136,7 @@ async function processMessage(
     );
 
     // persist user + bot messages (with ids for windows + mining)
+    if (!(await speechStillAllowed(speechTurn))) return;
     await services.conversation.addUserMessage(
       context.chatId,
       person.userHandle,

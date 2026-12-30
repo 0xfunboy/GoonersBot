@@ -121,6 +121,21 @@ for (const length of [2000, 2001]) {
   });
 }
 
+await check('grounding.independent_goals', ['anime_knowledge', 'web_search'], () =>
+  normalizeDecision(
+    {
+      ...decision,
+      toolCalls: [
+        { tool: 'anime_knowledge', query: 'Frieren', reason: 'release' },
+        { tool: 'web_search', query: 'RTX 5090 prezzo', reason: 'price' },
+        { tool: 'web_search', query: 'Frieren latest episode', reason: 'duplicate' },
+      ],
+    },
+    ['anime_knowledge', 'web_search'],
+    'Quando esce Frieren e quanto costa la RTX 5090?',
+  ).toolCalls.map((c) => c.tool),
+);
+
 const router = new ModelRouter({
   defaultModel: 'base',
   nsfwModel: 'adult',
@@ -159,6 +174,8 @@ for (const [replyId, expected] of [
       status: 'running',
       version: 1,
       messageIds: [111],
+      payload: {},
+      createdAt: now,
       contract: { goal: 'fixture' },
     };
     const service = new CompanionWorkService({

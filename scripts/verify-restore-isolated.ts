@@ -20,7 +20,13 @@ import { MessagesRepo } from '../src/storage/repositories/messages.js';
 const BOT = '91';
 const revoked = 42;
 const retained = 43;
-const collections = ['actor_consent', 'messages', 'speech_jobs', 'update_inbox'];
+const collections = [
+  'actor_consent',
+  'messages',
+  'speech_jobs',
+  'terms_acceptance',
+  'update_inbox',
+];
 const hash = (raw: Buffer) => createHash('sha256').update(raw).digest('hex');
 const elapsed = (since: number) => Math.round(performance.now() - since);
 const input = (updateId: number, actorTelegramId: number) => ({
@@ -37,6 +43,16 @@ async function seed(db: Db) {
   const terms = new TermsRepo(db);
   await terms.accept('@a', revoked);
   await terms.accept('@b', retained);
+  const old = db.collection('terms_acceptance');
+  await old.createIndex({ handle: 1 }, { unique: true });
+  await old.insertMany(
+    ['@a', '@b'].map((handle) => ({
+      handle,
+      accepted: true,
+      declined: false,
+      updatedAt: new Date(),
+    })),
+  );
   await new MessagesRepo(db, 20, 7).ensureIndexes();
   await db.collection('messages').insertMany(
     [revoked, retained].map((telegramId) => ({
@@ -196,7 +212,7 @@ async function restore(db: Db, root: string, manifestHash: string) {
   return { indexes, documents, finishedAt: manifest.finishedAt };
 }
 
-/** Fence restored readers first. The drill contains only the four allowlisted collections. */
+/** Fence restored readers first. The drill contains only the allowlisted collections. */
 async function recover(db: Db, root: string, manifestHash: string, deltaHash: string) {
   const raw = await readFile(join(root, 'recovery.ejson'));
   assert.equal(hash(raw), deltaHash);
@@ -222,10 +238,14 @@ async function recover(db: Db, root: string, manifestHash: string, deltaHash: st
     await db
       .collection<Consent>('actor_consent')
       .replaceOne({ _id: notice._id }, { ...notice, cleanupPending: true }, { upsert: true });
+    // Only the two synthetic aliases seeded above are in scope. Never derive a real alias from a notice.
+    assert.equal(notice._id, revoked);
+    const aliases = ['@a'];
+    await terms.revokeLegacyAliases(aliases);
     await jobs.eraseActor(notice._id);
     await inbox.redactByActor(notice._id);
     await db.collection('messages').deleteMany({ telegramId: notice._id });
-    await terms.completeErasure(notice._id, notice.revision, []);
+    await terms.completeErasure(notice._id, notice.revision, aliases);
   }
   for (const receipt of delta.receipts) {
     assert(receipt.status === 'done' && !receipt.payload);
@@ -236,6 +256,9 @@ async function recover(db: Db, root: string, manifestHash: string, deltaHash: st
   await inbox.quarantineExpired(BOT);
   assert.equal(await terms.revision(revoked), null);
   assert.equal(await terms.hasDeclined(revoked), true);
+  const old = db.collection('terms_acceptance');
+  assert(await old.findOne({ handle: '@a', declined: true, accepted: false }));
+  assert(await old.findOne({ handle: '@b', declined: false, accepted: true }));
   assert.equal((await terms.pendingErasures()).length, 0);
   assert.equal(await db.collection('messages').countDocuments({ telegramId: revoked }), 0);
   assert.equal(
@@ -303,6 +326,7 @@ async function drill(root: string) {
       snapshotGapMs: source.lossBoundary - finishedAt.getTime(),
       lostUnjournalledMessages: lostMessages,
       revocationRevision: source.delta.revision,
+      legacyRevocationVerified: true,
       receipts: 2,
       quarantined: 1,
       resumeAtMs: resumed?.checkpoint?.durationMs,
