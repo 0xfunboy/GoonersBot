@@ -655,8 +655,10 @@ const envSchema = z.object({
   // Always reply with voice when the user sent a voice message.
   TTS_REPLY_TO_VOICE: boolFromString(true),
 
-  // ---- Voice: STT (local whisper.cpp) ----
+  // ---- Voice: STT (local) ----
   STT_ENABLED: boolFromString(false),
+  STT_ENGINE: z.enum(['auto', 'tinyasr', 'whisper']).default('auto'),
+  TINYASR_DIR: z.string().trim().min(1).default('vendor/tinyasr'),
   WHISPER_BIN: z
     .string()
     .optional()

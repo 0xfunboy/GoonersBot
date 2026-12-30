@@ -77,6 +77,7 @@ export interface SpeechResult {
   attempts: number;
   providerCalls?: number;
   provider?: 'local' | 'remote';
+  engine?: 'tinyasr' | 'whisper' | 'mixed';
   cause?: string;
 }
 

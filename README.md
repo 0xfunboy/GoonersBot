@@ -81,7 +81,7 @@ notes.
   social changes and episodic lore are retained and retrieved when relevant.
 - Per-user heat: hostility escalates with users who push the bot and cools when they back off.
 - Auto-engage: a scorer decides when to jump in (cooldowns, hourly cap, confidence, risk).
-- Voice in and out: local whisper.cpp STT (voice, audio, video) and Kokoro TTS voice notes.
+- Voice in and out: local TinyASR or whisper.cpp STT (voice, audio, video) and Kokoro TTS voice notes.
 - Vision: looks at photos and video frames through a separate vision endpoint.
 - Free grounding: web search and reverse-image lookup via a self-hosted SearXNG, no API keys.
 - Image sending: fetches a waifu/anime image online and vision-checks it before posting.
@@ -417,8 +417,8 @@ Add your own with `/addmode <description>` (the mode name is the first sentence)
 
 ## Voice (TTS and STT)
 
-- Reply to a supported voice note, audio or video with `/trascrivi` or `/stt` for local whisper.cpp
-  transcription. Optional `txt`, `srt`, `vtt` and time queries use the available transcript and
+- Reply to a supported voice note, audio or video with `/trascrivi` or `/stt` for local
+  transcription with TinyASR or whisper.cpp. Optional `txt`, `srt`, `vtt` and time queries use the available transcript and
   recorded timecodes. Processing requires consent and an addressed request. The optional remote
   transcription route requires `/trascrivi remoto` on your own voice note in your private chat.
 - TTS: an OpenAI-compatible `/v1/audio/speech` server (for example
@@ -428,19 +428,28 @@ Add your own with `/addmode <description>` (the mode name is the first sentence)
 - The bot replies with a voice note when you sent it one (`TTS_REPLY_TO_VOICE`), or occasionally on
   its own (`TTS_AUTO_VOICE_PROBABILITY`).
 - `/voice` voices the last chat message, or the replied-to message when used as a reply.
-- Multilingual: Whisper defaults to language detection. TTS follows the chat language (it `im_nicola`, en
+- Multilingual: Both engines support language detection. TTS follows the chat language (it `im_nicola`, en
   `am_michael`, es `em_alex`; no Russian voice, so it falls back to the default).
 
 ```bash
 # 1. Provision the local toolchain into vendor/ (gitignored): static ffmpeg, whisper.cpp, model
 scripts/setup-voice.sh           # or: scripts/setup-voice.sh small   (better Italian, more CPU)
 
-# 2. Enable in .env
+# 2. Optional TinyASR with Italian, English, Spanish, Portuguese, Russian and Ukrainian
+python3 scripts/setup-tinyasr.py --packs en-ru-uk
+
+# 3. Enable in .env
 TTS_ENABLED=true
 TTS_BASE_URL=http://<kokoro-host>:8880
 TTS_VOICE=im_nicola
 STT_ENABLED=true                 # paths default to the vendor/ build
+STT_ENGINE=auto                  # auto, tinyasr or whisper
 ```
+
+See [TinyASR setup and local comparison](docs/TINYASR.md) for the standalone installation,
+versioned language packs and benchmark details. In auto mode, Whisper can take over when a
+language pack is missing or language detection is uncertain. Use `/stt it srt` to specify
+Italian and request subtitles. The language options are `it`, `en`, `es`, `pt`, `ru`, `uk` and `auto`.
 
 Verify the round-trip with `pnpm tsx scripts/smoke-voice.ts`. The default whisper model is `base`
 (multilingual, ~142 MB); set `WHISPER_MODEL` to the path of a compatible weights file. No GPU
@@ -1245,7 +1254,8 @@ value at `3` for GemRouter.
 | ----------------------------------------------------------------------------------------------- | --------------------------------- | ----------------------------------------------------------------------------- |
 | `TTS_ENABLED` / `TTS_BASE_URL` / `TTS_VOICE` / `TTS_FORMAT`                                     | off                               | Kokoro TTS. Server audio is finalized for Telegram when ffmpeg is available.  |
 | `TTS_TAIL_PADDING_MS`                                                                           | `600`                             | Silent tail appended after TTS so Telegram clients do not clip the last word. |
-| `STT_ENABLED` / `WHISPER_MODEL` / `FFMPEG_BIN`                                                  | off                               | Local whisper.cpp STT (vendor/ defaults).                                     |
+| `STT_ENABLED` / `STT_ENGINE` / `FFMPEG_BIN`                                                     | off / auto                        | Local STT with TinyASR or Whisper.                                             |
+| `TINYASR_DIR` / `WHISPER_MODEL`                                                                 | vendor/                           | Local model paths. See [TinyASR](docs/TINYASR.md).                             |
 | `WEB_SEARCH_ENABLED` / `SEARXNG_URL`                                                            | off                               | Web grounding via SearXNG.                                                    |
 | `DOCUMENTS_ENABLED` / `DOCUMENT_MAX_CHARS_PER_FILE`                                             | on / `50000`                      | Read current/replied PDF, DOCX and text-like documents as inert content.      |
 | `CAPABILITY_FORGE_ENABLED` / `CAPABILITY_STORE_PATH`                                            | on / `data/capabilities`          | Persist safe read-only research recipes and setup proposals.                  |

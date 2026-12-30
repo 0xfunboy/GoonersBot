@@ -221,8 +221,10 @@ export async function speechPcmWindow(
       '-vn',
       '-sn',
       '-dn',
-      '-t',
-      String((windowMs + 1) / 1000),
+      // A time limit follows packet timestamps and can underfill a non-final
+      // window when Opus packets have a gap. Count actual 16 kHz samples instead.
+      '-af',
+      `aresample=16000,atrim=end_sample=${windowMs * 16 + 1}`,
       '-ar',
       '16000',
       '-ac',

@@ -1,5 +1,6 @@
-import { isAbsolute, join as pathJoin } from 'node:path';
 import { statSync } from 'node:fs';
+import { isAbsolute, join as pathJoin } from 'node:path';
+import { findTinyAsr, usableVoiceFile, type TinyAsrInstallation } from './tinyasr.js';
 import type { Env, LLMProviderName } from './env.js';
 import { getEnv } from './env.js';
 
@@ -307,6 +308,9 @@ export interface VoiceConfig {
   };
   stt: {
     enabled: boolean;
+    engine?: 'auto' | 'tinyasr' | 'whisper';
+    tinyAsr?: TinyAsrInstallation;
+    whisperAvailable?: boolean;
     whisperBin: string;
     whisperModel: string;
     ffmpegBin: string;
@@ -318,21 +322,16 @@ export interface VoiceConfig {
 }
 
 export function resolveVoiceConfig(env: Env): VoiceConfig {
-  // Lazy node imports keep this module importable in tests without touching the fs unnecessarily.
-
   const resolve = (p: string): string => (isAbsolute(p) ? p : pathJoin(process.cwd(), p));
-  const exists = (p: string): boolean => {
-    try {
-      return statSync(p).isFile();
-    } catch {
-      return false;
-    }
-  };
 
   const ffmpegBin = resolve(env.FFMPEG_BIN);
-  const ffmpegAvailable = exists(ffmpegBin);
+  const ffmpegAvailable = usableVoiceFile(ffmpegBin, true);
   const whisperBin = resolve(env.WHISPER_BIN);
   const whisperModel = resolve(env.WHISPER_MODEL);
+  const engine = env.STT_ENGINE;
+  const tinyAsr = engine === 'whisper' ? undefined : findTinyAsr(resolve(env.TINYASR_DIR));
+  const whisperAvailable =
+    engine !== 'tinyasr' && usableVoiceFile(whisperBin, true) && usableVoiceFile(whisperModel);
 
   // When TTS_FORMAT=opus the server returns Telegram-ready OGG/Opus, so the GoonersBot host needs
   // NO local ffmpeg for TTS (encoding is offloaded to the Kokoro server). Other formats transcode locally.
@@ -356,7 +355,10 @@ export function resolveVoiceConfig(env: Env): VoiceConfig {
       ffmpegAvailable,
     },
     stt: {
-      enabled: env.STT_ENABLED && ffmpegAvailable && exists(whisperBin) && exists(whisperModel),
+      enabled: env.STT_ENABLED && ffmpegAvailable && (Boolean(tinyAsr) || whisperAvailable),
+      engine,
+      tinyAsr,
+      whisperAvailable,
       whisperBin,
       whisperModel,
       ffmpegBin,

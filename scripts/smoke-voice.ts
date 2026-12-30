@@ -1,5 +1,5 @@
 /* eslint-disable no-console */
-/** Voice round-trip smoke: TTS synth → OGG/Opus → whisper STT. Run: pnpm tsx scripts/smoke-voice.ts */
+/** Voice round-trip smoke: TTS synth → OGG/Opus → local STT. Run: pnpm tsx scripts/smoke-voice.ts */
 import { loadConfig } from '../src/config/index.js';
 import { TtsProvider } from '../src/providers/voice/tts.js';
 import { SttProvider } from '../src/providers/voice/stt.js';
@@ -7,7 +7,7 @@ import { SttProvider } from '../src/providers/voice/stt.js';
 async function main(): Promise<void> {
   const config = loadConfig();
   console.log('TTS enabled:', config.voice.tts.enabled, '| STT enabled:', config.voice.stt.enabled);
-  console.log('ffmpeg:', config.voice.tts.ffmpegBin, '| whisper:', config.voice.stt.whisperBin);
+  console.log('ffmpeg:', config.voice.tts.ffmpegBin, '| STT mode:', config.voice.stt.engine);
 
   const tts = new TtsProvider(config.voice.tts);
   const stt = new SttProvider(config.voice.stt);
@@ -22,12 +22,19 @@ async function main(): Promise<void> {
   }
   console.log(`✓ TTS -> OGG/Opus ${ogg.length} bytes in ${Date.now() - t0}ms`);
 
-  console.log('\ntranscribing the synthesized clip with whisper...');
+  console.log('\ntranscribing the synthesized clip...');
   const t1 = Date.now();
-  const text = await stt.transcribe(ogg);
-  console.log(`✓ STT in ${Date.now() - t1}ms -> ${JSON.stringify(text)}`);
+  const result = await stt.transcribeDetailed(ogg, { source: 'current' });
+  console.log(
+    'STT',
+    result.engine,
+    result.status,
+    Date.now() - t1,
+    'ms',
+    JSON.stringify(result.text),
+  );
 
-  process.exit(text ? 0 : 1);
+  process.exit(result.status === 'ok' ? 0 : 1);
 }
 
 main().catch((err) => {

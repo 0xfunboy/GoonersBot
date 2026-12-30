@@ -284,7 +284,7 @@ Traduce il testo del messaggio citato nella lingua richiesta, rilevando automati
 - **Accesso:** utente/chat approvata
 - **Alias registrati:** `/traduci`, `/trad`, `/trans`
 
-#### `/trascrivi [it|en|es|auto] [txt|srt|vtt|mm:ss]`
+#### `/trascrivi [it|en|es|pt|ru|uk|auto] [txt|srt|vtt|mm:ss]`
 
 Rispondi a un vocale, audio o video fino a 20 MiB. Trascrizione locale con lingua e avviso di incertezza. I sottotitoli richiedono tempi reali. Solo in privato, /trascrivi remoto invia al fornitore esterno il tuo vocale originale.
 
@@ -769,7 +769,7 @@ Translate the replied message into the requested language, auto-detecting the so
 - **Access:** approved user/chat
 - **Registered aliases:** `/traduci`, `/trad`, `/trans`
 
-#### `/transcribe [it|en|es|auto] [txt|srt|vtt|mm:ss]`
+#### `/transcribe [it|en|es|pt|ru|uk|auto] [txt|srt|vtt|mm:ss]`
 
 Reply to a voice note, audio or video up to 20 MiB for a local transcript with language and uncertainty warnings. Subtitles require real timestamps. In private chat only, /transcribe remote sends your original voice note to the external provider.
 
@@ -1254,7 +1254,7 @@ Traduce el mensaje citado al idioma pedido, detectando automáticamente el idiom
 - **Acceso:** usuario/chat aprobado
 - **Alias registrados:** `/traduci`, `/trad`, `/trans`
 
-#### `/stt [it|en|es|auto] [txt|srt|vtt|mm:ss]`
+#### `/stt [it|en|es|pt|ru|uk|auto] [txt|srt|vtt|mm:ss]`
 
 Responde a un audio o vídeo de hasta 20 MiB para una transcripción local con idioma y avisos de incertidumbre. Los subtítulos requieren tiempos reales. Solo en privado, /stt remoto envía tu mensaje de voz original al proveedor externo.
 

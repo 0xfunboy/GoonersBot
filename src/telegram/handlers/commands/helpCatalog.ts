@@ -391,9 +391,9 @@ export const COMMAND_HELP: Readonly<Record<string, CommandHelpDefinition>> = {
   trascrivi: {
     category: 'media',
     usage: l(
-      '/trascrivi [it|en|es|auto] [txt|srt|vtt|mm:ss]',
-      '/transcribe [it|en|es|auto] [txt|srt|vtt|mm:ss]',
-      '/stt [it|en|es|auto] [txt|srt|vtt|mm:ss]',
+      '/trascrivi [it|en|es|pt|ru|uk|auto] [txt|srt|vtt|mm:ss]',
+      '/transcribe [it|en|es|pt|ru|uk|auto] [txt|srt|vtt|mm:ss]',
+      '/stt [it|en|es|pt|ru|uk|auto] [txt|srt|vtt|mm:ss]',
     ),
     description: l(
       'Rispondi a un vocale, audio o video fino a 20 MiB. Trascrizione locale con lingua e avviso di incertezza. I sottotitoli richiedono tempi reali. Solo in privato, /trascrivi remoto invia al fornitore esterno il tuo vocale originale.',

@@ -14,6 +14,7 @@ import {
 } from './transcript.js';
 import { runProcessChecked } from '../../utils/process.js';
 import type { VoiceConfig } from '../../config/index.js';
+import { runTinyAsr } from './tinyasr.js';
 import { speechPcmWindow } from './ffmpeg.js';
 import { childLogger } from '../../utils/logger.js';
 
@@ -24,11 +25,13 @@ const WHISPER_CODE: Record<string, string> = {
   english: 'en',
   russian: 'ru',
   spanish: 'es',
+  portuguese: 'pt',
+  ukrainian: 'uk',
 };
 
 /** Map a chat language NAME to a whisper code; unknown/undefined → 'auto'. */
 export function langNameToWhisper(name?: string): string {
-  return (name && WHISPER_CODE[name]) || 'auto';
+  return name && Object.hasOwn(WHISPER_CODE, name) ? WHISPER_CODE[name]! : 'auto';
 }
 
 // whisper hallucinates boilerplate on silence/music (sub credits, "thanks for watching", note glyphs).
@@ -83,11 +86,13 @@ export interface SpeechCheckpoint {
   languages: string[];
   probabilitySum: number;
   probabilityCount: number;
+  engine?: SpeechResult['engine'];
+  uncertainLanguage?: boolean;
 }
 
 export interface SpeechOptions extends SpeechSource {
   signal?: AbortSignal;
-  /** One local request only. Omitted leaves the configured Whisper language unchanged. */
+  /** One local request only. Omitted leaves the configured transcription language unchanged. */
   language?: SpeechLanguage;
   /** Remote delivery is a deliberate single-use choice. A local null never triggers it. */
   remote?: (wav: Buffer, signal: AbortSignal) => Promise<string>;
@@ -173,7 +178,12 @@ export class SttProvider {
   constructor(private readonly cfg: VoiceConfig['stt']) {}
 
   get enabled(): boolean {
-    return this.cfg.enabled;
+    if (!this.cfg.enabled) return false;
+    if (this.cfg.engine === 'tinyasr') return Boolean(this.cfg.tinyAsr);
+    return (
+      this.cfg.whisperAvailable !== false ||
+      (this.cfg.engine === 'auto' && Boolean(this.cfg.tinyAsr))
+    );
   }
 
   /** Compatibility facade for link enrichment and existing local smoke tools. */
@@ -189,6 +199,15 @@ export class SttProvider {
     if (!remote && !this.enabled) return emptySpeech(source, 'unsupported', 'unavailable');
     if (!audio.length) return emptySpeech(source, 'unsupported', 'empty_file');
     if (options.signal?.aborted) return emptySpeech(source, 'cancelled');
+    const configured = (options.language ?? this.cfg.language)?.trim().toLowerCase() || 'auto';
+    // Whisper also accepts full names. Preserve those configurations if TinyASR needs a code.
+    const languageCode = Object.hasOwn(WHISPER_CODE, configured)
+      ? WHISPER_CODE[configured]!
+      : configured;
+    const tinyLanguage = /^(auto|[a-z]{2,3})$/.test(languageCode);
+    const canRetry = this.cfg.engine === 'auto' && this.cfg.whisperAvailable;
+    const tiny = this.cfg.engine === 'whisper' || remote ? undefined : this.cfg.tinyAsr;
+    if (tiny && !tinyLanguage && !canRetry) return emptySpeech(source, 'unsupported', 'language');
     const queued = Boolean(options.checkpoint && !remote);
     const resume = queued ? options.resume : undefined;
     const windowMs = queued ? JOB_WINDOW_MS : WINDOW_MS;
@@ -202,6 +221,11 @@ export class SttProvider {
     let durationMs = resume?.durationMs ?? 0;
     let attempts = 0;
     let calls = resume?.calls ?? 0;
+    let engine = resume?.engine;
+    let uncertainLanguage = resume?.uncertainLanguage ?? false;
+    const recordEngine = (value: 'whisper' | 'tinyasr') => {
+      engine = engine && engine !== value ? 'mixed' : value;
+    };
     const provider = remote ? 'remote' : 'local';
     const result = (status: SpeechResult['status'], cause?: string): SpeechResult => ({
       ...emptySpeech(source, status, cause),
@@ -209,6 +233,7 @@ export class SttProvider {
       durationMs,
       provider,
       providerCalls: calls,
+      ...(engine ? { engine } : {}),
     });
     try {
       if (!this.swept) {
@@ -241,21 +266,56 @@ export class SttProvider {
         if (hasAudiblePcm(pcm)) {
           if (options.allowed && !(await options.allowed())) return result('cancelled', 'revoked');
           signal.throwIfAborted();
-          const wav = wavFromPcm(pcm);
           const parts: SpeechSegment[] = [];
-          calls++;
           if (remote) {
-            const text = (await remote(wav, signal)).trim();
+            calls++;
+            const text = (await remote(wavFromPcm(pcm), signal)).trim();
             if (text && !isWhisperNoise(text)) parts.push({ ...provenance, text });
           } else {
-            const response = await this.runWhisper(
-              directory,
-              wav,
-              signal,
-              startMs,
-              queued,
-              options.language,
-            );
+            let response: z.infer<typeof whisperJson> | undefined;
+            if (tiny && tinyLanguage) {
+              calls++;
+              const local = await runTinyAsr(
+                tiny,
+                pcm,
+                languageCode,
+                this.cfg.threads,
+                this.cfg.timeoutMs,
+                signal,
+                queued,
+              );
+              signal.throwIfAborted();
+              // This is a language score, never a probability for individual words.
+              const unsure =
+                local.status === 'ok' && languageCode === 'auto' && local.confidence < 0.55;
+              if (local.status === 'ok' && !(unsure && canRetry)) {
+                recordEngine('tinyasr');
+                uncertainLanguage ||= unsure;
+                response = {
+                  result: { language: local.language },
+                  transcription: local.transcription,
+                };
+              } else if (local.status === 'no_speech') {
+                response = { result: {}, transcription: [] };
+              } else {
+                if (!canRetry) return result('unsupported', 'language');
+                if (options.allowed && !(await options.allowed()))
+                  return result('cancelled', 'revoked');
+                signal.throwIfAborted();
+              }
+            }
+            if (!response) {
+              calls++;
+              response = await this.runWhisper(
+                directory,
+                wavFromPcm(pcm),
+                signal,
+                startMs,
+                queued,
+                options.language,
+              );
+              if (response.transcription.length) recordEngine('whisper');
+            }
             const language = response.result.language;
             if (language) languages.add(language);
             for (const part of response.transcription) {
@@ -291,6 +351,8 @@ export class SttProvider {
             segments: segments.slice(),
             probabilitySum,
             probabilityCount,
+            engine,
+            uncertainLanguage,
           });
         }
       }
@@ -303,7 +365,7 @@ export class SttProvider {
         .trim();
       if (!text || isWhisperNoise(text) || !/[\p{L}\p{N}]/u.test(text)) return result('no_speech');
       const probability = probabilityCount ? probabilitySum / probabilityCount : undefined;
-      const uncertain = uncertainSpeech(text, durationMs, probability);
+      const uncertain = uncertainLanguage || uncertainSpeech(text, durationMs, probability);
       return {
         ...result(uncertain ? 'uncertain' : 'ok'),
         text,

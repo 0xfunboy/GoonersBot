@@ -1,9 +1,10 @@
 import type { IncomingMessage, SpeechResult, SpeechSegment } from '../../domain/types.js';
 
 export type TranscriptFormat = 'txt' | 'srt' | 'vtt';
-export type SpeechLanguage = 'it' | 'en' | 'es' | 'auto';
+const speechLanguages = ['it', 'en', 'es', 'pt', 'ru', 'uk', 'auto'] as const;
+export type SpeechLanguage = (typeof speechLanguages)[number];
 export function isSpeechLanguage(value: string): value is SpeechLanguage {
-  return value === 'it' || value === 'en' || value === 'es' || value === 'auto';
+  return speechLanguages.some((language) => language === value);
 }
 export type SpeechSource = Pick<SpeechSegment, 'source' | 'messageId' | 'speakerTelegramId'>;
 

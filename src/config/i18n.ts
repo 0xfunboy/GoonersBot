@@ -644,13 +644,13 @@ export const translations: TranslationMap = {
   },
   stt_usage: {
     italian:
-      'Usa /trascrivi in risposta a un audio. Puoi indicare it, en, es o auto e aggiungere txt, srt, vtt o un istante come 02:15.',
+      'Usa /trascrivi in risposta a un audio. Puoi indicare it, en, es, pt, ru, uk o auto e aggiungere txt, srt, vtt o un istante come 02:15.',
     english:
-      'Reply with /transcribe. Optionally specify it, en, es or auto and add txt, srt, vtt or a timestamp such as 02:15.',
+      'Reply with /transcribe. Optionally specify it, en, es, pt, ru, uk or auto and add txt, srt, vtt or a timestamp such as 02:15.',
     russian:
-      'Ответь командой /stt и добавь язык (it, en, es, auto), txt, srt, vtt или время, например 02:15.',
+      'Ответь командой /stt и добавь язык (it, en, es, pt, ru, uk, auto), txt, srt, vtt или время, например 02:15.',
     spanish:
-      'Responde con /stt. Indica it, en, es o auto y añade txt, srt, vtt o un instante como 02:15.',
+      'Responde con /stt. Indica it, en, es, pt, ru, uk o auto y añade txt, srt, vtt o un instante como 02:15.',
   },
   stt_no_speech: {
     italian: 'Non rilevo parlato.',
@@ -678,6 +678,16 @@ export const translations: TranslationMap = {
     english: 'The file could not be downloaded. Please resend it.',
     russian: 'Не удалось скачать файл. Отправь его ещё раз.',
     spanish: 'No puedo descargar el archivo. Vuelve a enviarlo.',
+  },
+  stt_language: {
+    italian:
+      'Il modello locale per questa lingua non è installato. Se il rilevamento è sbagliato, indica la lingua con /stt it, /stt en o /stt es.',
+    english:
+      'This language is unavailable locally. If detection was incorrect, try /stt en, /stt it or /stt es.',
+    spanish:
+      'Este idioma no está disponible en local. Si la detección falló, prueba /stt es, /stt it o /stt en.',
+    russian:
+      'Локальная модель этого языка не установлена. Если язык определён неверно, укажи его командой /stt it, /stt en или /stt es.',
   },
   stt_format: {
     italian: 'Formato audio non leggibile. Prova un file OGG, WAV o MP3.',

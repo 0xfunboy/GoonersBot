@@ -31,7 +31,12 @@ const log = childLogger('speech-jobs');
 const digest = (data: unknown) =>
   createHash('sha256').update(JSON.stringify(data)).digest('hex').slice(0, 32);
 function modelKey(services: Services, languageOverride?: SpeechRequest['language']): string {
-  const { whisperBin, whisperModel, language } = services.config.voice.stt;
+  const { whisperBin, whisperModel, language, tinyAsr, engine, whisperAvailable } =
+    services.config.voice.stt;
+  if (tinyAsr && engine !== 'whisper') {
+    const fallback = engine === 'auto' && whisperAvailable ? [whisperBin, whisperModel] : null;
+    return digest(['tinyasr-v1', tinyAsr.version, fallback, languageOverride ?? language]);
+  }
   return digest(['window-v1', whisperBin, whisperModel, languageOverride ?? language]);
 }
 function button(id: string, label: string) {
@@ -355,13 +360,20 @@ export class SpeechWorker {
       !(await repo.leaveRunning(job._id, this.owner, 'sending'))
     )
       return;
+    const stt = this.services.config.voice.stt;
+    const engine = result.engine ?? (stt.tinyAsr ? 'tinyasr' : 'whisper');
     if (result.attempts)
       await this.services.usage
         .record({
           handle: actorKey(job.actorId),
           chatId: job.chatId,
           provider: 'local',
-          model: basename(this.services.config.voice.stt.whisperModel),
+          model:
+            engine === 'mixed'
+              ? 'tinyasr+whisper'
+              : engine === 'tinyasr'
+                ? engine
+                : basename(stt.whisperModel),
           audioSeconds: (result.durationMs ?? 0) / 1000,
           transcriptionCalls: 1,
           points: 500,

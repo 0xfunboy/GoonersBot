@@ -124,6 +124,17 @@ describe('durable local speech work', () => {
       resume: checkpoint,
     });
   });
+  it('rejects a partial job after a TinyASR pack or executable change before downloading audio', async () => {
+    const { input, prepare, worker, transcribeSpeech, getFile } = fixture();
+    const stt = input.services.config.voice.stt;
+    stt.engine = 'auto';
+    stt.tinyAsr = { bin: '/mock', directory: '/dir', version: 'a'.repeat(64) };
+    await prepare();
+    stt.tinyAsr.version = 'b'.repeat(64);
+    await worker.runOnce();
+    expect(getFile).not.toHaveBeenCalled();
+    expect(transcribeSpeech).not.toHaveBeenCalled();
+  });
   it('rejects a language for the remote engine before downloading anything', async () => {
     const { input, ctx, getFile, jobs } = fixture();
     input.args = ['remoto', 'it'];

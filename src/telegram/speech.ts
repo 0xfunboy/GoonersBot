@@ -236,6 +236,7 @@ export async function transcriptFor(
       source,
       status: result.status,
       provider: result.provider,
+      engine: result.engine,
       providerCalls: result.providerCalls,
       audioMs: result.durationMs,
       elapsedMs: Math.round(performance.now() - started),

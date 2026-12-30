@@ -1,6 +1,5 @@
 import { inRollout } from '../../../config/rollout.js';
-import { constants } from 'node:fs';
-import { access } from 'node:fs/promises';
+import { findTinyAsr, usableVoiceFile } from '../../../config/tinyasr.js';
 import { inQuietHours } from '../../../news/preferences.js';
 import { Priority, type CommandSpec } from '../types.js';
 
@@ -19,30 +18,24 @@ export const dashboardCommand: CommandSpec = {
     if (!chat) return { rawText: 'Avvia la chat con /start' };
     const admin = context.isGroupAdmin || services.permissions.isBotAdminPerson(person);
     const stt = services.config.voice.stt;
-    const [ffmpeg, whisper, weights] = await Promise.all(
-      [
-        access(stt.ffmpegBin, constants.X_OK),
-        access(stt.whisperBin, constants.X_OK),
-        access(stt.whisperModel, constants.R_OK),
-      ].map((p) =>
-        p.then(
-          () => true,
-          () => false,
-        ),
-      ),
-    );
-    const voiceIssues = [
-      !ffmpeg ? 'FFmpeg' : null,
-      !whisper ? 'Whisper' : null,
-      !weights ? 'modello vocale' : null,
-    ].filter(Boolean);
+    const tiny = stt.tinyAsr;
+    const voiceIssues: string[] = [];
+    if (!usableVoiceFile(stt.ffmpegBin, true)) voiceIssues.push('FFmpeg');
+    if (tiny || stt.engine === 'tinyasr') {
+      if (!tiny || findTinyAsr(tiny.directory)?.version !== tiny.version)
+        voiceIssues.push('TinyASR');
+    } else {
+      if (!usableVoiceFile(stt.whisperBin, true)) voiceIssues.push('Whisper');
+      if (!usableVoiceFile(stt.whisperModel)) voiceIssues.push('modello vocale');
+    }
+    const engine = tiny ? 'TinyASR' : 'Whisper';
     const on = (v: boolean | undefined) => (v ? 'attivo' : 'spento');
     const voice = !inRollout(services.config.env, chatId, 'speech')
       ? 'fuori dal pilota'
       : voiceIssues.length
         ? 'manca ' + voiceIssues.join(', ')
         : services.stt.enabled
-          ? 'locale pronto'
+          ? 'locale pronto · ' + engine
           : 'disabilitato dal gestore';
     const posting = (enabled: boolean | undefined, available: boolean) =>
       !enabled
