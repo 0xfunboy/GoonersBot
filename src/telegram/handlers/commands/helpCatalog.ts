@@ -409,9 +409,9 @@ export const COMMAND_HELP: Readonly<Record<string, CommandHelpDefinition>> = {
       '/voice (en respuesta o solo)',
     ),
     description: l(
-      'Trasforma testo in nota vocale TTS: in reply usa quel messaggio; senza reply usa l’ultimo messaggio disponibile nel topic.',
-      'Turn text into a TTS voice note: as a reply it voices that message; alone it uses the latest available message in this topic.',
-      'Convierte texto en nota de voz TTS: como respuesta usa ese mensaje; solo usa el último mensaje disponible del tema.',
+      'Legge per intero il messaggio o la didascalia a cui rispondi in un unico vocale. Senza risposta legge l’ultimo messaggio disponibile nel topic.',
+      'Read the entire quoted message or caption in one voice note. Used alone, read the latest available message in this topic.',
+      'Lee el mensaje o pie de foto completo al que respondes en una sola nota de voz. Sin respuesta lee el último mensaje disponible del tema.',
     ),
   },
   play: {

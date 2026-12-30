@@ -300,7 +300,7 @@ Analizza una foto allegata/citata o un frame estratto da un video e restituisce 
 
 #### `/voice (in reply o da solo)`
 
-Trasforma testo in nota vocale TTS: in reply usa quel messaggio; senza reply usa l’ultimo messaggio disponibile nel topic.
+Legge per intero il messaggio o la didascalia a cui rispondi in un unico vocale. Senza risposta legge l’ultimo messaggio disponibile nel topic.
 
 - **Accesso:** utente/chat approvata
 - **Alias registrati:** `/voce`
@@ -785,7 +785,7 @@ Analyze an attached/replied photo or a frame extracted from video and return the
 
 #### `/voice (as reply or alone)`
 
-Turn text into a TTS voice note: as a reply it voices that message; alone it uses the latest available message in this topic.
+Read the entire quoted message or caption in one voice note. Used alone, read the latest available message in this topic.
 
 - **Access:** approved user/chat
 - **Registered aliases:** `/voce`
@@ -1270,7 +1270,7 @@ Analiza una foto adjunta/citada o un fotograma extraído de un vídeo y devuelve
 
 #### `/voice (en respuesta o solo)`
 
-Convierte texto en nota de voz TTS: como respuesta usa ese mensaje; solo usa el último mensaje disponible del tema.
+Lee el mensaje o pie de foto completo al que respondes en una sola nota de voz. Sin respuesta lee el último mensaje disponible del tema.
 
 - **Acceso:** usuario/chat aprobado
 - **Alias registrados:** `/voce`

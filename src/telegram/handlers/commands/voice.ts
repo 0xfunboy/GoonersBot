@@ -31,9 +31,6 @@ export const voiceCommand: CommandSpec = {
       text = source?.message.messageText?.trim();
     }
     if (!text) return { text: 'voice_none' };
-    if (services.tts.exceedsLimit?.(text)) {
-      return { text: 'voice_too_long', vars: { limit: services.config.voice.tts.maxChars } };
-    }
 
     const language = await services.getLanguage(context.chatId);
     const ogg = await services.tts.synth(text, language);

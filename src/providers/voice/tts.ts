@@ -1,24 +1,19 @@
 import type { VoiceConfig } from '../../config/index.js';
-import { toTelegramVoice } from './ffmpeg.js';
 import { childLogger } from '../../utils/logger.js';
 import { createAbortScope } from '../../utils/abort.js';
+import { readBoundedResponseBuffer } from '../../utils/safeRemoteFetch.js';
+import { speakableText, speechChunks } from './speechText.js';
+import { VoiceAssembly } from './voiceAssembly.js';
 
 const log = childLogger('tts');
 
-/**
- * TTS provider: OpenAI-compatible `/v1/audio/speech` (Kokoro-FastAPI as used by airi-stack).
- * Synthesizes text, then finalizes it as Telegram-ready OGG/Opus. Degrades to null.
- */
-/**
- * Per-language voice. Kokoro covers it/en/es (and more); no Russian voice exists, so it falls back
- * to the configured default. The chat's `/language` drives the selection.
- */
 const VOICE_BY_LANGUAGE: Record<string, string> = {
   italian: 'im_nicola',
   english: 'am_michael',
   spanish: 'em_alex',
 };
 
+/** OpenAI-compatible speech endpoint. One complete Telegram note per request. */
 export class TtsProvider {
   constructor(private readonly cfg: VoiceConfig['tts']) {}
 
@@ -30,25 +25,15 @@ export class TtsProvider {
     return (language && VOICE_BY_LANGUAGE[language]) || this.cfg.voice;
   }
 
-  exceedsLimit(text: string): boolean {
-    return sanitize(text).length > this.cfg.maxChars;
-  }
-
-  /** Synthesize text → OGG/Opus voice-note Buffer, or null if disabled/failed/empty. */
-  async synth(text: string, language?: string, signal?: AbortSignal): Promise<Buffer | null> {
-    if (!this.cfg.enabled || !this.cfg.baseUrl) return null;
-    const clean = sanitize(text);
-    if (clean.length === 0 || clean.length > this.cfg.maxChars) return null;
-    const input = clean;
-    const voice = this.voiceFor(language);
-    const responseFormat =
-      this.cfg.format === 'opus' && this.cfg.ffmpegAvailable ? 'wav' : this.cfg.format;
-
-    const scope = createAbortScope(this.cfg.timeoutMs, signal, 'TTS synthesis');
+  private async request(input: string, voice: string, signal: AbortSignal): Promise<Buffer> {
+    const scope = createAbortScope(this.cfg.timeoutMs, signal, 'TTS segment');
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (this.cfg.apiKey) headers['Authorization'] = `Bearer ${this.cfg.apiKey}`;
-      const res = await fetch(`${this.cfg.baseUrl}/v1/audio/speech`, {
+      if (this.cfg.apiKey) headers.Authorization = 'Bearer ' + this.cfg.apiKey;
+      // WAV avoids truncated provider Opus and permits a single encode after joining.
+      const format =
+        this.cfg.format === 'opus' && this.cfg.ffmpegAvailable ? 'wav' : this.cfg.format;
+      const response = await fetch(this.cfg.baseUrl + '/v1/audio/speech', {
         method: 'POST',
         headers,
         signal: scope.signal,
@@ -56,57 +41,72 @@ export class TtsProvider {
           model: this.cfg.model,
           input,
           voice,
-          response_format: responseFormat,
+          response_format: format,
           speed: this.cfg.speed,
         }),
       });
-      if (!res.ok) {
-        log.warn({ status: res.status }, 'tts request failed');
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new Error('TTS request failed');
+      }
+      const audio = await readBoundedResponseBuffer(response, 24 * 1024 * 1024, scope.signal);
+      if (audio.length < 64) throw new Error('Empty TTS response');
+      return audio;
+    } finally {
+      scope.dispose();
+    }
+  }
+
+  /** Never return a prefix if a later request, conversion or cancellation fails. */
+  async synth(text: string, language?: string, signal?: AbortSignal): Promise<Buffer | null> {
+    if (!this.cfg.enabled || !this.cfg.baseUrl || signal?.aborted) return null;
+    const clean = speakableText(text);
+    if (!clean) return null;
+    const voice = this.voiceFor(language);
+    const started = Date.now();
+    const scope = createAbortScope(Math.max(this.cfg.timeoutMs, 220_000), signal, 'TTS synthesis');
+    let completed = 0;
+    try {
+      const chunks = speechChunks(clean, this.cfg.maxChars);
+      if (!this.cfg.ffmpegAvailable && (chunks.length !== 1 || this.cfg.format !== 'opus')) {
+        log.warn({ parts: chunks.length }, 'FFmpeg required to assemble voice note');
         return null;
       }
-      const audio = Buffer.from(await res.arrayBuffer());
-      // Kokoro-FastAPI has had truncated non-streaming Opus responses. When possible, request WAV
-      // from Kokoro and let local ffmpeg create the final Telegram Opus with a real silent tail.
-      if (this.cfg.format === 'opus' && responseFormat === 'opus') {
-        // Kokoro returns an empty (~header-only) opus on very short inputs; treat tiny output as failure.
-        if (audio.length < 1024) {
-          log.warn(
-            { bytes: audio.length },
-            'remote opus too small (short input?) - skipping voice',
-          );
-          return null;
+      const assembly = new VoiceAssembly(this.cfg);
+      for (const input of chunks) {
+        scope.signal.throwIfAborted();
+        const audio = await this.request(input, voice, scope.signal);
+        scope.signal.throwIfAborted();
+        if (!this.cfg.ffmpegAvailable) {
+          return audio.length >= 1024 &&
+            audio.toString('ascii', 0, 4) === 'OggS' &&
+            audio.includes('OpusHead')
+            ? audio
+            : null;
         }
-        if (this.cfg.ffmpegAvailable) {
-          return await toTelegramVoice(this.cfg.ffmpegBin, audio, {
-            timeoutMs: this.cfg.timeoutMs,
-            tailPaddingMs: this.cfg.tailPaddingMs,
-            signal: scope.signal,
-          });
-        }
-        return audio;
+        await assembly.append(audio, scope.signal);
+        completed++;
       }
-      if (audio.length < 64) return null;
-      return await toTelegramVoice(this.cfg.ffmpegBin, audio, {
-        timeoutMs: this.cfg.timeoutMs,
-        tailPaddingMs: this.cfg.tailPaddingMs,
-        signal: scope.signal,
-      });
-    } catch (err) {
-      log.warn({ err }, 'tts synth failed');
+      const ogg = await assembly.finish(scope.signal);
+      scope.signal.throwIfAborted();
+      log.info(
+        {
+          characters: clean.length,
+          parts: completed,
+          bytes: ogg.length,
+          elapsedMs: Date.now() - started,
+        },
+        'voice synthesis complete',
+      );
+      return ogg;
+    } catch {
+      log.warn(
+        { completed, cancelled: scope.signal.aborted, elapsedMs: Date.now() - started },
+        'voice synthesis failed',
+      );
       return null;
     } finally {
       scope.dispose();
     }
   }
-}
-
-/** Strip markup/emoji/URL noise that TTS reads badly; drop the @ from handles so it is not spoken. */
-function sanitize(text: string): string {
-  return text
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/https?:\/\/\S+/g, '')
-    .replace(/@([A-Za-z0-9_]{2,})/g, '$1') // "@funboynft" -> "funboynft" (no "at"/"chiocciola")
-    .replace(/[*_`~]+/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
 }

@@ -612,12 +612,6 @@ export const translations: TranslationMap = {
     russian: 'JSON-дамп последнего хода (админ)',
     spanish: 'Volcado JSON del último turno (admin)',
   },
-  voice_too_long: {
-    italian: 'Il testo supera {limit} caratteri. Dividilo in messaggi più brevi.',
-    english: 'The text exceeds {limit} characters. Split it into shorter messages.',
-    russian: 'Текст длиннее {limit} символов. Раздели его на части.',
-    spanish: 'El texto supera {limit} caracteres. Divídelo en mensajes más cortos.',
-  },
   progetto_description: {
     italian: 'Organizza riferimenti a messaggi, file e risultati in questo topic',
     english: 'Organize references to messages, files and results in this topic',

@@ -427,7 +427,11 @@ Add your own with `/addmode <description>` (the mode name is the first sentence)
   available, which prevents clients from eating the last word.
 - The bot replies with a voice note when you sent it one (`TTS_REPLY_TO_VOICE`), or occasionally on
   its own (`TTS_AUTO_VOICE_PROBABILITY`).
-- `/voice` voices the last chat message, or the replied-to message when used as a reply.
+- `/voice` reads the entire quoted message or caption. On its own it reads the latest message
+  in this topic. Long comments are synthesized in order and sent as a single OGG/Opus voice note
+  with one silent tail. If a part fails, the bot reports an error and discards the partial audio.
+  FFmpeg is required for multipart readings. `TTS_MAX_CHARS` controls the size of each request
+  and the threshold for spontaneous voice replies. `TTS_TIMEOUT_MS` applies per request.
 - Multilingual: Both engines support language detection. TTS follows the chat language (it `im_nicola`, en
   `am_michael`, es `em_alex`; no Russian voice, so it falls back to the default).
 

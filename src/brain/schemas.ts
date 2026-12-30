@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { preserveVoiceQuery } from '../companion/context/voiceSource.js';
 import { BUILTIN_CAPABILITY_IDS } from '../companion/capabilities/catalog.js';
 
 /** Zod schemas for LLM-produced brain JSON (scene, plan, ranker). */
@@ -170,12 +171,14 @@ export const rankerSchema = z.object({
 export const turnEvaluationSchema = z.object({
   toolCalls: z
     .array(
-      z.object({
-        tool: z.enum(BUILTIN_CAPABILITY_IDS),
-        query: z.string().max(2000).optional(),
-        args: z.record(z.unknown()).default({}),
-        reason: z.string().max(500).optional(),
-      }),
+      z
+        .object({
+          tool: z.enum(BUILTIN_CAPABILITY_IDS),
+          query: z.string().max(16_000).optional(),
+          args: z.record(z.unknown()).default({}),
+          reason: z.string().max(500).optional(),
+        })
+        .transform(preserveVoiceQuery),
     )
     .max(10)
     .optional(),

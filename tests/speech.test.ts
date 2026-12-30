@@ -524,21 +524,30 @@ describe('speech contracts', () => {
     await voiceCommand.handle(input);
     expect(findOne).toHaveBeenCalledWith({ chatId: 15, telegramTopicId: id }, expect.anything());
   });
-  it('does not silently truncate TTS and retries as text only on a definite rejection', async () => {
+  it('rejects multipart TTS without FFmpeg and retries as text only on a definite rejection', async () => {
     const tts = new TtsProvider({
       enabled: true,
       baseUrl: 'https://mock.invalid',
       maxChars: 600,
       timeoutMs: 1000,
       format: 'opus',
+      ffmpegAvailable: false,
     } as VoiceConfig['tts']);
+    const ogg = Buffer.alloc(1200);
+    ogg.write('OggS');
+    ogg.write('OpusHead', 28);
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () => new Response(Buffer.alloc(1200))),
+      vi.fn(async () => new Response(ogg)),
     );
     for (const n of [599, 600]) expect(await tts.synth('a'.repeat(n))).not.toBeNull();
     expect(await tts.synth('a'.repeat(601))).toBeNull();
     expect(fetch).toHaveBeenCalledTimes(2);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(Buffer.alloc(1200))),
+    );
+    expect(await tts.synth('Invalid audio must not be sent')).toBeNull();
     expect(definiteVoiceRejection({ error_code: 400 })).toBe(true);
     expect(definiteVoiceRejection({ error_code: 408 })).toBe(false);
     expect(definiteVoiceRejection(new Error('timeout'))).toBe(false);

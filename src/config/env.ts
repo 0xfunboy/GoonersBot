@@ -647,7 +647,8 @@ const envSchema = z.object({
     .optional()
     .transform((v) => (v && v.trim() ? v.trim() : 'wav')),
   TTS_SPEED: floatFromString(1),
-  TTS_MAX_CHARS: intFromString(600),
+  // Explicit readings use multiple requests. Only spontaneous voice replies have a text limit.
+  TTS_MAX_CHARS: intFromString(600).refine((value) => value > 0),
   TTS_TIMEOUT_MS: intFromString(30000),
   TTS_TAIL_PADDING_MS: intFromString(600),
   // Probability of voicing a normal reply on its own (0..1). Voice replies to incoming voice are separate.

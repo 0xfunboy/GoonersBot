@@ -166,7 +166,7 @@ export class TurnEvaluator {
               ? { targetLanguage: parsed.targetLanguage.trim().slice(0, 80) }
               : {}),
             ...(parsed.sourceText ? { sourceText: parsed.sourceText.trim().slice(0, 1_500) } : {}),
-            ...(parsed.voiceText ? { voiceText: parsed.voiceText.trim().slice(0, 800) } : {}),
+            ...(parsed.voiceText ? { voiceText: parsed.voiceText.trim() } : {}),
           },
           input,
           fallback,
@@ -666,7 +666,7 @@ function buildEvaluatorPrompt(input: TurnEvaluatorInput, fallback: TurnEvaluatio
     '- image_lookup: use when the user asks who/what/where-to-buy about an attached/replied image.',
     '- image_generation: use when the user asks to generate/draw/create an image, meme or photo. Must include imagePrompt.',
     '- translation: use when the user asks to translate text. Must include targetLanguage when present.',
-    '- tts: use when the user asks for a voice note / to read something aloud. Include voiceText if the text is in the request; otherwise the replied/latest message can be used.',
+    '- tts: use when the user asks for a voice note / to read something aloud. Use args.source="reply" or "latest" to read an existing message verbatim. Omit query and voiceText for these sources. Never speak the instruction.',
     '- group_rag: use for group lore, people, inside jokes, social calibration.',
     '- knowledge_rag: use for stable tech/anime/dev/culture context.',
     '- music: use when the user asks to play/sing/download/find a song/audio from YouTube. If a title/artist is present, include musicQuery. If no title is present, action should still be download_music with empty musicQuery so the bot asks for the title.',

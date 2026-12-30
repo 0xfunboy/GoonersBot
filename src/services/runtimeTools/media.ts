@@ -1,3 +1,5 @@
+import { authoredInstruction } from '../../companion/context/instruction.js';
+import { resolveVoiceSource } from '../../companion/context/voiceSource.js';
 import type { ToolExecutionContext, AgentToolRegistry } from '../../agent/index.js';
 import type { RuntimeData, AgentRuntimeInput, AgentRuntimeDependencies } from './contracts.js';
 import {
@@ -50,12 +52,23 @@ export function mediaTools(
       return textOutput(result.text, result.text.slice(0, 2000));
     },
     tts: async (toolCtx) => {
-      const source = sourceText(toolCtx, input.request);
-      const max = deps.config.voice?.tts?.maxChars;
-      if (max && source.trim().length > max)
-        return failedOutput(
-          'Voice text exceeds the configured limit. Shorten it or split it into smaller parts.',
-        );
+      const dependency = dependencyOutputs(toolCtx)
+        .reverse()
+        .filter((output) => output.verified !== false)
+        .map((output) => asRuntimeData(output.data))
+        .find((data) => data?.kind === 'text' && data.text.trim());
+      const source = resolveVoiceSource({
+        request: authoredInstruction(input.request),
+        reply: input.context.repliedToText,
+        latest: input.context.withoutHistory ? undefined : input.recentMessages.at(-1)?.text,
+        source: stringArg(toolCtx, 'source'),
+        proposed:
+          stringArg(toolCtx, 'sourceText') ||
+          stringArg(toolCtx, 'voiceText') ||
+          toolCtx.action.query,
+        dependency: dependency?.kind === 'text' ? dependency.text : undefined,
+      });
+      if (!source) return failedOutput('No source text was provided for the voice note.');
       const audio = await deps.tts.synth(source, input.language, toolCtx.signal);
       if (!audio) return failedOutput('Voice synthesis returned no audio.');
       return {

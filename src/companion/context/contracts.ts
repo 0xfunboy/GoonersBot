@@ -845,7 +845,6 @@ function queryForEvaluation(
   if (capabilityId === 'image_gen') return evaluation.imagePrompt;
   if (capabilityId === 'video_gen') return evaluation.videoPrompt;
   if (capabilityId === 'translate') return evaluation.sourceText;
-  if (capabilityId === 'tts') return evaluation.voiceText;
   return undefined;
 }
 
@@ -857,6 +856,7 @@ function argsForEvaluation(
   if (capabilityId === 'translate' && evaluation.targetLanguage) {
     return { targetLanguage: evaluation.targetLanguage };
   }
+  // TTS carries its verbatim text once in args.voiceText, outside the short search query.
   if (capabilityId === 'tts' && evaluation.voiceText) return { voiceText: evaluation.voiceText };
   return {};
 }

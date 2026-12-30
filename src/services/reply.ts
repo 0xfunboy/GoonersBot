@@ -99,6 +99,7 @@ import type {
   TurnEvaluation,
 } from '../brain/types.js';
 import { childLogger } from '../utils/logger.js';
+import { resolveVoiceSource } from '../companion/context/voiceSource.js';
 import { containsMinorMediaReference, MediaSafetyError } from '../safety/mediaSafety.js';
 import {
   capabilitySnapshot,
@@ -2214,17 +2215,18 @@ export class ReplyService {
           styleVariant: 'voice_unavailable',
         });
       }
-      const source =
-        replies.callFor('tts')?.args?.voiceText?.trim() ||
-        replies.callFor('tts')?.query?.trim() ||
-        evaluation.voiceText?.trim() ||
-        ctx.context.repliedToText?.trim() ||
-        history
-          .slice()
-          .reverse()
-          .find((m) => !m.isBot && m.message.messageText?.trim())
-          ?.message.messageText?.trim() ||
-        '';
+      const call = replies.callFor('tts');
+      const source = resolveVoiceSource({
+        request: turn.turnContext.originalText,
+        reply: ctx.context.repliedToText,
+        latest: ctx.context.withoutHistory
+          ? undefined
+          : (history.findLast((m) => m.message.messageText?.trim())?.message.messageText ??
+            undefined),
+        source: call?.args?.source,
+        proposed:
+          call?.args?.sourceText || call?.args?.voiceText || call?.query || evaluation.voiceText,
+      });
       if (!source) {
         return replies.outcome({
           text: replies.localize('voice_none'),

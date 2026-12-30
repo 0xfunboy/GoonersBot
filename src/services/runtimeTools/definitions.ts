@@ -94,7 +94,10 @@ export function runtimeDefinitions(
   if (deps.tts.enabled)
     add('tts', {
       maxCalls: 1,
-      timeoutMs: Math.min(900_000, (deps.config.voice?.tts?.timeoutMs ?? 60_000) + 10_000),
+      timeoutMs: Math.min(
+        900_000,
+        Math.max(240_000, (deps.config.voice?.tts?.timeoutMs ?? 60_000) + 10_000),
+      ),
       maxArtifactsPerKind: { audio: 1 },
     });
   if (deps.capabilities.enabled)
